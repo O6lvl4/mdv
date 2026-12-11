@@ -1,6 +1,6 @@
 [package]
 name = "mdv"
-version = "0.2.0"
+version = "0.3.0"
 description = "A Markdown viewer: GitHub-style rendering in the browser, reloaded on save. Written in Almide."
 
 # The JavaScript is mdv's own assets/; an SVG is served with a policy that runs no script.

@@ -53,12 +53,14 @@ local fn shell(p: Page) -> SafeHtml = render.cat([
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="icon" href="data:,">
-    <link rel="stylesheet" href="/.mdv/hl-light.css" id="hl-light">
-    <link rel="stylesheet" href="/.mdv/hl-dark.css" id="hl-dark" media="not all">
+    <link rel="stylesheet" href="/.mdv/fonts.css">
+    <link rel="stylesheet" href="/.mdv/themes.css">
     <link rel="stylesheet" href="/.mdv/style.css">
+    <link rel="stylesheet" href="/.mdv/panel.css">
     <script src="/.mdv/settings.js"></script>
     <script defer src="/.mdv/highlight.js"></script>
     <script defer src="/.mdv/app.js"></script>
+    <script defer src="/.mdv/panel.js"></script>
     """),
   html.raw("<title>"),
   html.escape(p.title),
@@ -68,12 +70,17 @@ local fn shell(p: Page) -> SafeHtml = render.cat([
   crumbs(p.at),
   html.raw(r"""
     <span id="state" role="status"></span>
-    <button class="gear" type="button" popovertarget="panel" aria-label="表示の設定" title="表示の設定">
+    <button class="gear" id="daynight" type="button" aria-label="ライトとダークを切り替える" title="ライトとダークを切り替える">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></g>
+    <path class="moon" d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"/>
+    </svg></button>
+    <button class="gear" id="gear" type="button" aria-controls="panel" aria-expanded="false" aria-label="表示の設定" title="表示の設定（,）">
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <circle cx="12" cy="12" r="3.2"/>
     <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-2.88 1.2V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-2.9-1.2l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0-1.2-2.88H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.2-2.9l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 2.88-1.2V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 2.9 1.2l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0 1.2 2.88H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/>
     </svg></button></header>
-    <aside id="panel" class="panel" popover aria-label="表示の設定"></aside>
+    <aside id="panel" class="panel" aria-label="表示の設定" inert></aside>
     <section class="frame">
     """),
   contents(p.sections),

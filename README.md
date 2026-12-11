@@ -47,10 +47,21 @@ Not there: `@name`, `#123` and commit links, which GitHub does not make in files
 
 ## The gear
 
-The gear at the top right changes the theme (light, sepia, green, dark, nord, plum, black, or the
-system's), the fonts of text and code (in Chrome, any font of this Mac), size, line height,
-spacing, width, where the table of contents stands, striped tables, wrapped code, and takes CSS of
-your own. It is kept in `~/.config/mdv/settings.json` and applies to every document.
+The gear at the top right (or the `,` key) opens the settings beside the document, so the document
+itself is the preview. They are kept in `~/.config/mdv/settings.json` and apply to every document.
+
+| Setting | What |
+| --- | --- |
+| Theme | five light and five dark ones. The pointer on a card shows it on the whole page before it is chosen |
+| Light or dark | fixed, or the system's, with a theme of one's own choice for each |
+| Own themes | copied from any theme and changed color by color. mdv names the colors that are hard to read on the background and can correct them |
+| Fonts | five made for code with Japanese in them come with mdv: UDEV Gothic (3:5 and 1:2), PlemolJP, Moralerspace, HackGen. In Chrome, any font of this Mac |
+| Ligatures | in code blocks that name a language |
+| Text and page | size, line height, spacing, width, where the table of contents stands, striped tables, wrapped code |
+| CSS | anything else |
+
+Every change can be taken back with the arrow at the top of the panel. The sun or moon next to the gear
+switches between light and dark.
 
 ## What a page can reach
 
@@ -75,7 +86,10 @@ your own. It is kept in `~/.config/mdv/settings.json` and applies to every docum
 | `src/render.almd`, `src/page.almd` | HTML |
 | `src/place.almd` | paths, URLs and what may be opened |
 | `src/server.almd`, `src/main.almd` | requests and the command line |
-| `assets/` | `style.css` (the themes), `settings.js` (the gear), `app.js`, `figures.js` |
-| `assets/vendor/` | Mermaid 12.4.1, KaTeX 0.16.47 (MIT), highlight.js 11.12.0 (BSD-3-Clause), and their licenses |
+| `assets/themes.css`, `assets/fonts.css` | the colors of the themes and of code; the fonts |
+| `assets/settings.js`, `assets/panel.js`, `assets/panel.css` | the settings: applying them, and the panel |
+| `assets/app.js`, `assets/figures.js`, `assets/style.css` | the page |
+| `assets/vendor/` | Mermaid 12.4.1, KaTeX 0.16.47 (MIT), highlight.js 11.12.0 (BSD-3-Clause), the fonts (SIL OFL 1.1), and their licenses |
 
 `make test` runs the type check, the tests, and `spec/server.sh` against a running server.
+`node tools/contrast.mjs` checks that every color of every theme can be read.

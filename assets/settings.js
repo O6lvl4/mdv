@@ -1,209 +1,228 @@
-// The reader's settings: applied before the page is drawn, changed from the gear.
-// The server keeps them as it gets them; what they mean is only known here.
+// The reader's settings: read and applied here before the page is drawn,
+// changed by panel.js. The server keeps the JSON as it gets it.
 "use strict";
 
-const THEMES = [
-  ["auto", "自動"], ["light", "ライト"], ["sepia", "セピア"], ["green", "若葉"],
-  ["dark", "ダーク"], ["nord", "ノルド"], ["plum", "プラム"], ["black", "ブラック"],
-];
-const DARK_THEMES = ["dark", "nord", "plum", "black"];
-const FONTS = [
-  ["", "標準（ヒラギノ角ゴ）"], ["Hiragino Maru Gothic ProN", "ヒラギノ丸ゴ"], ["Hiragino Mincho ProN", "ヒラギノ明朝"],
-  ["YuGothic", "游ゴシック"], ["YuMincho", "游明朝"], ["BIZ UDPGothic", "BIZ UDPゴシック"], ["Klee", "クレー"],
-];
-const CODE_FONTS = [["", "標準（SF Mono）"], ["Menlo", "Menlo"], ["Monaco", "Monaco"], ["Osaka-Mono", "Osaka 等幅"], ["BIZ UDGothic", "BIZ UDゴシック"]];
-const WIDTH_MAX = 1800;
-const RANGES = {
-  size: { label: "文字の大きさ", min: 12, max: 26, step: 1, show: (v) => `${v}px` },
-  leading: { label: "行の高さ", min: 1.2, max: 2.4, step: 0.05, show: (v) => v.toFixed(2) },
-  spacing: { label: "文字の間隔", min: 0, max: 0.15, step: 0.01, show: (v) => v.toFixed(2) },
-  width: { label: "本文の幅", min: 600, max: WIDTH_MAX, step: 20, show: (v) => (v >= WIDTH_MAX ? "最大" : `${v}px`) },
-};
-const CHECKS = { stripes: "表の行を縞模様にする", wrap: "コードの長い行を折り返す" };
-const TOC = [["left", "左に出す"], ["right", "右に出す"], ["none", "出さない"]];
-const DEFAULTS = {
-  theme: "auto", font: "", codeFont: "", size: 16, leading: 1.75, spacing: 0, width: 980, toc: "left", stripes: false, wrap: false, css: "",
-};
+const mdv = (() => {
+  const THEMES = [
+    { id: "light", name: "ライト", scheme: "light" }, { id: "sepia", name: "セピア", scheme: "light" }, { id: "green", name: "若葉", scheme: "light" },
+    { id: "sakura", name: "桜", scheme: "light" }, { id: "mist", name: "霧", scheme: "light" },
+    { id: "dark", name: "ダーク", scheme: "dark" }, { id: "charcoal", name: "炭火", scheme: "dark" }, { id: "nord", name: "ノルド", scheme: "dark" },
+    { id: "plum", name: "プラム", scheme: "dark" }, { id: "black", name: "ブラック", scheme: "dark" },
+  ];
+  const COLORS = ["bg", "ink", "soft", "line", "faint", "link", "note", "tip", "important", "warning", "caution", "kw", "str", "num", "fn", "type", "attr"];
+  // mode is "auto", "light" or "dark"; light and dark name the theme for each.
+  // A theme in `own` is { id, name, base, colors }: what it changes about base.
+  const DEFAULTS = {
+    mode: "auto", light: "light", dark: "dark", own: [],
+    font: "UDEV Gothic 35LG", codeFont: "UDEV Gothic LG", ligatures: true, size: 16, leading: 1.75, spacing: 0,
+    width: 980, toc: "left", stripes: false, wrap: false, css: "",
+  };
+  const WIDTH_MAX = 1800;
+  const HEX = /^#[0-9a-f]{6}$/i;
 
-const root = document.documentElement;
-const systemDark = matchMedia("(prefers-color-scheme: dark)");
+  const root = document.documentElement;
+  const systemDark = matchMedia("(prefers-color-scheme: dark)");
 
-// A value of another type, from an older version or an edit by hand, is the default.
-const read = (text) => {
-  let saved = {};
-  try {
-    saved = JSON.parse(text);
-  } catch {
-    // An unreadable file is no settings.
-  }
-  return Object.fromEntries(Object.entries(DEFAULTS).map(([k, d]) => [k, typeof saved?.[k] === typeof d ? saved[k] : d]));
-};
+  // ── Colors ──
 
-let settings = read(root.dataset.settings);
+  const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const toHex = (values) => `#${values.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+  const mix = (a, b, share) => toHex(channels(a).map((v, i) => v * share + channels(b)[i] * (1 - share)));
+  const luminance = (hex) => {
+    const [r, g, b] = channels(hex).map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+    return (high + 0.05) / (low + 0.05);
+  };
 
-const family = (name, fallback) => (name === "" ? "" : `"${name.replace(/["\\]/g, "")}", ${fallback}`);
+  // A hidden element in a theme tells that theme's colors, whatever the page shows now.
+  const probe = document.createElement("i");
+  document.head.append(probe);
+  const builtIn = (id) => {
+    probe.dataset.theme = id;
+    const style = getComputedStyle(probe);
+    return Object.fromEntries(COLORS.map((c) => {
+      const value = style.getPropertyValue(`--${c}`).trim();
+      return [c, HEX.test(value) ? value : toHex(value.match(/[\d.]+/g).slice(0, 3).map(Number))];
+    }));
+  };
 
-const userStyle = document.createElement("style");
-document.head.append(userStyle);
+  // The quiet colors follow the background and the text until they are chosen themselves.
+  const colorsOf = (theme) => {
+    if (!theme.base) return builtIn(theme.id);
+    const all = { ...builtIn(theme.base), ...theme.colors };
+    if (!theme.colors.bg && !theme.colors.ink) return all;
+    return { ...all, soft: mix(all.ink, all.bg, 0.7), line: mix(all.ink, all.bg, 0.2), faint: mix(all.ink, all.bg, 0.06), ...theme.colors };
+  };
 
-const apply = () => {
-  const theme = settings.theme === "auto" ? (systemDark.matches ? "dark" : "light") : settings.theme;
-  const scheme = DARK_THEMES.includes(theme) ? "dark" : "light";
-  Object.assign(root.dataset, { theme, scheme, toc: settings.toc, stripes: settings.stripes, wrap: settings.wrap });
-  // An empty value gives the property back to the style sheet.
-  const set = (name, value) => root.style.setProperty(name, value);
-  set("--font", family(settings.font, "-apple-system, \"Hiragino Sans\", sans-serif"));
-  set("--code-font", family(settings.codeFont, "ui-monospace, Menlo, monospace"));
-  set("--size", `${settings.size}px`);
-  set("--leading", settings.leading);
-  set("--spacing", `${settings.spacing}em`);
-  set("--width", settings.width >= WIDTH_MAX ? "none" : `${settings.width}px`);
-  userStyle.textContent = settings.css;
-  document.getElementById("hl-light").media = scheme === "light" ? "all" : "not all";
-  document.getElementById("hl-dark").media = scheme === "dark" ? "all" : "not all";
-  // <picture> follows the chosen theme, not only the system.
-  for (const source of document.querySelectorAll("picture source")) {
-    source.dataset.media ??= source.media;
-    const asked = /prefers-color-scheme:\s*(dark|light)/.exec(source.dataset.media)?.[1];
-    if (asked) source.media = asked === scheme ? "all" : "not all";
-  }
-  document.dispatchEvent(new Event("mdv:theme"));
-};
+  // ── Reading what was saved ──
 
-const state = (text) => {
-  document.getElementById("state").textContent = text;
-};
+  const isOwn = (t) => typeof t?.id === "string" && typeof t.name === "string" && THEMES.some((b) => b.id === t.base)
+    && typeof t.colors === "object" && t.colors !== null && Object.entries(t.colors).every(([c, v]) => COLORS.includes(c) && HEX.test(v));
 
-let waiting;
-const save = () => {
-  clearTimeout(waiting);
-  waiting = setTimeout(async () => {
+  // A value of another type, from an older version or an edit by hand, is the default.
+  const read = (text) => {
+    let saved = {};
     try {
-      const response = await fetch("/.mdv/settings", { method: "POST", headers: { "X-Mdv": "settings" }, body: JSON.stringify(settings, null, 2) });
-      state(response.ok ? "" : "設定を保存できませんでした");
+      saved = JSON.parse(text) ?? {};
     } catch {
-      state("設定を保存できませんでした（mdv が止まっています）");
+      // An unreadable file is no settings.
     }
-  }, 300);
-};
-
-const change = (key, value) => {
-  settings = { ...settings, [key]: value };
-  apply();
-  save();
-};
-
-const el = (tag, props = {}, ...children) => {
-  const { data, ...rest } = props;
-  const node = Object.assign(document.createElement(tag), rest);
-  Object.assign(node.dataset, data);
-  node.append(...children);
-  return node;
-};
-
-// Every font of this Mac, once the browser is allowed to say. Chrome only.
-const localFonts = async (onlyMono) => {
-  const families = [...new Set((await queryLocalFonts()).map((f) => f.family))];
-  if (!onlyMono) return families;
-  const pen = document.createElement("canvas").getContext("2d");
-  return families.filter((name) => {
-    pen.font = `20px "${name}", serif`;
-    return Math.abs(pen.measureText("iiii").width - pen.measureText("MMMM").width) < 0.1;
-  });
-};
-
-const fontSelect = (key, label, presets) => {
-  const select = el("select");
-  const fill = (names) => {
-    const known = [...presets, ...names.map((n) => [n, n])];
-    const listed = known.some(([v]) => v === settings[key]) ? known : [...known, [settings[key], settings[key]]];
-    select.replaceChildren(...listed.map(([value, text]) => el("option", { value, textContent: text })));
-    if ("queryLocalFonts" in window && names.length === 0) select.append(el("option", { value: "?", textContent: "この Mac のフォントから選ぶ…" }));
-    select.value = settings[key];
+    const same = (a, b) => typeof a === typeof b && Array.isArray(a) === Array.isArray(b);
+    const known = Object.fromEntries(Object.entries(DEFAULTS).map(([k, d]) => [k, same(saved[k], d) ? saved[k] : d]));
+    // 0.2.0 kept one theme for both day and night, and "" for the standard font.
+    const only = THEMES.find((t) => t.id === saved.theme);
+    if (only && saved.mode === undefined) Object.assign(known, { mode: only.scheme, [only.scheme]: only.id });
+    return { ...known, own: known.own.filter(isOwn), font: known.font || DEFAULTS.font, codeFont: known.codeFont || DEFAULTS.codeFont };
   };
-  fill([]);
-  select.onchange = async () => {
-    if (select.value !== "?") return change(key, select.value);
-    select.value = settings[key];
+
+  let settings = read(root.dataset.settings);
+
+  const schemeOf = (own) => (luminance(colorsOf(own).bg) > 0.18 ? "light" : "dark");
+  const themes = () => [...THEMES, ...settings.own.map((t) => ({ ...t, scheme: schemeOf(t) }))];
+  const systemScheme = () => (systemDark.matches ? "dark" : "light");
+  const current = () => {
+    const scheme = settings.mode === "auto" ? systemScheme() : settings.mode;
+    return themes().find((t) => t.id === settings[scheme]) ?? THEMES.find((t) => t.id === scheme);
+  };
+
+  // ── Applying ──
+
+  let previewed = null;
+  const shown = () => previewed ?? current();
+  const userStyle = document.createElement("style");
+  document.head.append(userStyle);
+
+  // Moralerspace keeps its ligatures in stylistic sets; the others need no asking.
+  const features = (font) => (font.startsWith("Moralerspace")
+    ? ["calt", "liga", ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `ss0${n}`)].map((f) => `"${f}"`).join(", ") : "normal");
+  const family = (name) => (name === "ui-monospace" ? name : `"${name.replace(/["\\]/g, "")}"`);
+
+  const applyTheme = () => {
+    const theme = shown();
+    const own = theme.base ? colorsOf(theme) : {};
+    Object.assign(root.dataset, { theme: theme.base ?? theme.id, scheme: theme.scheme });
+    for (const c of COLORS) root.style.setProperty(`--${c}`, own[c] ?? "");
+    // <picture> follows the chosen theme, not only the system.
+    for (const source of document.querySelectorAll("picture source")) {
+      source.dataset.media ??= source.media;
+      const asked = /prefers-color-scheme:\s*(dark|light)/.exec(source.dataset.media)?.[1];
+      if (asked) source.media = asked === theme.scheme ? "all" : "not all";
+    }
+    document.dispatchEvent(new CustomEvent("mdv:theme", { detail: { preview: previewed !== null } }));
+  };
+
+  const apply = () => {
+    const set = (name, value) => root.style.setProperty(name, value);
+    set("--font", `${family(settings.font)}, "Hiragino Sans", sans-serif`);
+    set("--code-font", `${family(settings.codeFont)}, ui-monospace, "Hiragino Sans", monospace`);
+    set("--code-features", features(settings.codeFont));
+    set("--size", `${settings.size}px`);
+    set("--leading", settings.leading);
+    set("--spacing", `${settings.spacing}em`);
+    set("--width", settings.width >= WIDTH_MAX ? "none" : `${settings.width}px`);
+    Object.assign(root.dataset, { toc: settings.toc, stripes: settings.stripes, wrap: settings.wrap, ligatures: settings.ligatures });
+    userStyle.textContent = settings.css;
+    applyTheme();
+  };
+
+  // The line being read stays where it is while the text around it changes size:
+  // the block under the header, and how far into it.
+  const LINE = 90;
+  const keepPlace = (act) => {
+    const held = scrollY === 0 ? undefined : [...(document.querySelector("main")?.children ?? [])].find((e) => e.getBoundingClientRect().bottom > LINE);
+    if (!held) return act();
+    const before = held.getBoundingClientRect();
+    const into = before.height === 0 ? 0 : (LINE - before.top) / before.height;
+    act();
+    const after = held.getBoundingClientRect();
+    scrollBy({ top: after.top + Math.max(0, into) * after.height - Math.max(LINE, before.top), behavior: "instant" });
+  };
+
+  // ── Changing ──
+
+  // What needs no answer goes away by itself; a failure stays, in red.
+  const say = (text, time = 0) => {
+    const note = document.getElementById("state");
+    note.textContent = text;
+    note.className = time > 0 ? "told" : "";
+    if (time > 0) setTimeout(() => { if (note.textContent === text) note.textContent = ""; }, time);
+  };
+
+  const call = (options) => fetch("/.mdv/settings", { ...options, headers: { "X-Mdv": "settings" } });
+
+  let waiting = null;
+  const send = async () => {
+    clearTimeout(waiting);
+    waiting = null;
     try {
-      const names = await localFonts(key === "codeFont");
-      if (names.length === 0) throw new Error("none");
-      fill(names);
-      state("フォントの一覧を読みました。もう一度開いて選んでください");
-      setTimeout(() => state(""), 5000);
+      // keepalive: a change right before the page is left still arrives.
+      const response = await call({ method: "POST", keepalive: true, body: JSON.stringify(settings, null, 2) });
+      if (!response.ok) say("設定を保存できませんでした");
     } catch {
-      state("ブラウザがフォントの一覧を許可していません");
+      say("設定を保存できませんでした（mdv が止まっています）");
     }
   };
-  return el("label", {}, label, select);
-};
 
-const range = (key) => {
-  const { label, min, max, step, show } = RANGES[key];
-  const output = el("output", { textContent: show(settings[key]) });
-  const input = el("input", { type: "range", min, max, step, value: settings[key] });
-  input.oninput = () => {
-    output.textContent = show(input.valueAsNumber);
-    change(key, input.valueAsNumber);
+  const replace = (next) => {
+    settings = next;
+    previewed = null;
+    keepPlace(apply);
+    document.dispatchEvent(new Event("mdv:settings"));
   };
-  return el("label", {}, label, input, output);
-};
+  const commit = (next) => {
+    replace(next);
+    clearTimeout(waiting);
+    waiting = setTimeout(send, 300);
+  };
 
-const check = (key) => {
-  const input = el("input", { type: "checkbox", checked: settings[key], onchange: () => change(key, input.checked) });
-  return el("label", { className: "check" }, input, CHECKS[key]);
-};
+  // Every change is one step back, and so is one whole drag (`sliding` names it).
+  const past = [];
+  let last = { sliding: "", at: 0 };
+  const change = (patch, sliding = "") => {
+    const now = performance.now();
+    if (sliding === "" || sliding !== last.sliding || now - last.at > 1000) past.push(settings);
+    last = { sliding, at: now };
+    commit({ ...settings, ...patch });
+  };
+  const undo = () => {
+    if (past.length === 0) return;
+    last = { sliding: "", at: 0 };
+    commit(past.pop());
+  };
 
-const themeTiles = () => {
-  const tiles = THEMES.map(([value, text]) => {
-    const shown = value === "auto" ? (systemDark.matches ? "dark" : "light") : value;
-    const tile = el("button", { type: "button", textContent: text, ariaPressed: String(settings.theme === value), data: { theme: shown } });
-    tile.onclick = () => {
-      change("theme", value);
-      for (const other of tiles) other.ariaPressed = String(other === tile);
-    };
-    return tile;
-  });
-  return el("div", { className: "themes" }, ...tiles);
-};
+  const preview = (theme) => {
+    if (theme?.id === previewed?.id) return;
+    previewed = theme;
+    applyTheme();
+  };
 
-const tocSelect = () => {
-  const select = el("select", {}, ...TOC.map(([value, textContent]) => el("option", { value, textContent })));
-  select.value = settings.toc;
-  select.onchange = () => change("toc", select.value);
-  return el("label", {}, "目次", select);
-};
-
-const section = (title, ...children) => el("section", {}, el("h2", { textContent: title }), ...children);
-
-const fillPanel = (panel) => {
-  const css = el("textarea", {
-    value: settings.css, spellcheck: false, ariaLabel: "自分の CSS", placeholder: ":root { --link: #d6336c; }\nmain h2 { border: 0; }",
-    oninput: () => change("css", css.value),
-  });
-  const reset = el("button", {
-    type: "button", textContent: "すべて初期値に戻す",
-    onclick: () => {
-      settings = { ...DEFAULTS };
-      apply();
-      save();
-      fillPanel(panel);
-    },
-  });
-  panel.replaceChildren(
-    section("テーマ", themeTiles()),
-    section("文字", fontSelect("font", "本文", FONTS), fontSelect("codeFont", "コード", CODE_FONTS), range("size"), range("leading"), range("spacing")),
-    section("配置", range("width"), tocSelect(), check("stripes"), check("wrap")),
-    section("自分の CSS", css),
-    el("footer", {}, reset),
-  );
-};
-
-apply();
-systemDark.addEventListener("change", apply);
-document.addEventListener("DOMContentLoaded", () => {
-  const panel = document.getElementById("panel");
-  fillPanel(panel);
-  // <picture> elements exist only now.
   apply();
-});
+  systemDark.addEventListener("change", apply);
+  addEventListener("pagehide", () => { if (waiting !== null) send(); });
+  // Another window, of this mdv or another, may have changed them meanwhile.
+  addEventListener("focus", async () => {
+    if (waiting !== null) return;
+    try {
+      const next = read(await (await call({})).text());
+      if (waiting === null && JSON.stringify(next) !== JSON.stringify(settings)) replace(next);
+    } catch {
+      // mdv has stopped; the watch in app.js says so.
+    }
+  });
+  // Paper is white.
+  addEventListener("beforeprint", () => preview(THEMES[0]));
+  addEventListener("afterprint", () => preview(null));
+  document.addEventListener("DOMContentLoaded", () => {
+    // <picture> elements exist only now.
+    applyTheme();
+    requestAnimationFrame(() => { root.dataset.ready = ""; });
+  });
+
+  return {
+    DEFAULTS, COLORS, WIDTH_MAX, get settings() { return settings; }, get canUndo() { return past.length > 0; },
+    themes, schemeOf, current, shown, systemScheme, colorsOf, contrast, mix, family, features, keepPlace, say, change, undo, preview,
+  };
+})();

@@ -1,0 +1,91 @@
+/* A theme is this set of colors: the page, the alerts, and the code.
+   settings.js puts its name on <html>. Each card in the panel carries one too,
+   so it shows itself. Every text color reads at 4.5:1 or better on both
+   --bg and --faint (tools/contrast.mjs checks it). */
+:root, [data-theme="light"] {
+  --bg: #ffffff; --ink: #1f2328; --soft: #59636e; --line: #d1d9e0; --faint: #f6f8fa; --link: #0969da;
+  --note: #0969da; --tip: #1a7f37; --important: #8250df; --warning: #9a6700; --caution: #cf222e;
+  --kw: #cf222e; --str: #0a3069; --num: #0550ae; --fn: #8250df; --type: #953800; --attr: #116329;
+}
+[data-theme="sepia"] {
+  --bg: #f8f1e3; --ink: #3b2f23; --soft: #6b5b48; --line: #ddcfb6; --faint: #f0e6d2; --link: #8a4510;
+  --note: #2f5d8a; --tip: #4c6b1f; --important: #7a3f8f; --warning: #7c4f00; --caution: #a8322a;
+  --kw: #a8322a; --str: #4c6b1f; --num: #2f5d8a; --fn: #7a3f8f; --type: #7c4f00; --attr: #1f6460;
+}
+[data-theme="green"] {
+  --bg: #f1f6ee; --ink: #22301f; --soft: #52634d; --line: #cbd9c4; --faint: #e5eee0; --link: #1c6b4a;
+  --note: #1d5f93; --tip: #2c6e2f; --important: #7446a6; --warning: #7d5a00; --caution: #b02f2f;
+  --kw: #a8324a; --str: #1d5f93; --num: #7d5a00; --fn: #7446a6; --type: #1c6b4a; --attr: #35606b;
+}
+[data-theme="sakura"] {
+  --bg: #fdf4f6; --ink: #3d2a31; --soft: #755662; --line: #ecd3da; --faint: #f8e8ec; --link: #a8325e;
+  --note: #35618f; --tip: #3f6d38; --important: #7d4a9c; --warning: #85540a; --caution: #b3283a;
+  --kw: #a8325e; --str: #3f6d38; --num: #35618f; --fn: #7d4a9c; --type: #85540a; --attr: #2f6a6c;
+}
+[data-theme="mist"] {
+  --bg: #eef2f6; --ink: #24303c; --soft: #506070; --line: #cdd7e0; --faint: #e2e9ef; --link: #1f5fa8;
+  --note: #1f5fa8; --tip: #27693f; --important: #6b4aa8; --warning: #7a5410; --caution: #a83244;
+  --kw: #a83244; --str: #27693f; --num: #1f5fa8; --fn: #6b4aa8; --type: #7a5410; --attr: #1f666e;
+}
+[data-theme="dark"] {
+  --bg: #0d1117; --ink: #e6edf3; --soft: #9198a1; --line: #3d444d; --faint: #151b23; --link: #4493f8;
+  --note: #4493f8; --tip: #3fb950; --important: #ab7df8; --warning: #d29922; --caution: #f85149;
+  --kw: #ff7b72; --str: #a5d6ff; --num: #79c0ff; --fn: #d2a8ff; --type: #ffa657; --attr: #7ee787;
+}
+[data-theme="charcoal"] {
+  --bg: #211e1b; --ink: #e9e1d6; --soft: #b0a597; --line: #453f38; --faint: #2c2824; --link: #e0a458;
+  --note: #8fb8de; --tip: #a5c27a; --important: #cfa3d8; --warning: #e0b050; --caution: #f08c7e;
+  --kw: #f08c7e; --str: #b5c689; --num: #d7a6c8; --fn: #e8c07a; --type: #8fc3b5; --attr: #9dbfd9;
+}
+[data-theme="nord"] {
+  --bg: #2e3440; --ink: #eceff4; --soft: #b4bfd1; --line: #4c566a; --faint: #3b4252; --link: #88c0d0;
+  --note: #88c0d0; --tip: #a3be8c; --important: #cfb0ca; --warning: #ebcb8b; --caution: #eaa9af;
+  --kw: #a3bfdc; --str: #a9c493; --num: #cfb0ca; --fn: #88c0d0; --type: #93c5c3; --attr: #ebcb8b;
+}
+[data-theme="plum"] {
+  --bg: #282a36; --ink: #f8f8f2; --soft: #b3b8d0; --line: #4b4f67; --faint: #343746; --link: #8be9fd;
+  --note: #8be9fd; --tip: #50fa7b; --important: #caa9fa; --warning: #f1fa8c; --caution: #ff9292;
+  --kw: #ff92d0; --str: #f1fa8c; --num: #caa9fa; --fn: #50fa7b; --type: #8be9fd; --attr: #ffb86c;
+}
+[data-theme="black"] {
+  --bg: #000000; --ink: #d8d8d8; --soft: #9a9a9a; --line: #333333; --faint: #121212; --link: #6cb6ff;
+  --note: #6cb6ff; --tip: #57ab5a; --important: #b083f0; --warning: #c69026; --caution: #f47067;
+  --kw: #f47067; --str: #96d0ff; --num: #6cb6ff; --fn: #dcbdfb; --type: #f69d50; --attr: #8ddb8c;
+}
+
+/* Typed, so that a change of theme fades. */
+@property --bg { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --ink { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --soft { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --line { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --faint { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --link { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --note { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --tip { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --important { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --warning { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --caution { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --kw { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --str { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --num { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --fn { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --type { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@property --attr { syntax: "<color>"; inherits: true; initial-value: #808080; }
+@media screen and (prefers-reduced-motion: no-preference) {
+  html[data-ready] { transition: --bg 0.16s, --ink 0.16s, --soft 0.16s, --line 0.16s, --faint 0.16s, --link 0.16s, --note 0.16s, --tip 0.16s, --important 0.16s, --warning 0.16s, --caution 0.16s, --kw 0.16s, --str 0.16s, --num 0.16s, --fn 0.16s, --type 0.16s, --attr 0.16s; }
+}
+
+/* highlight.js, in the theme's colors. */
+.hljs-keyword, .hljs-doctag, .hljs-template-tag, .hljs-selector-tag, .hljs-name { color: var(--kw); }
+.hljs-string, .hljs-regexp, .hljs-char, .hljs-link { color: var(--str); }
+.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-variable.constant_ { color: var(--num); }
+.hljs-title, .hljs-title.function_, .hljs-section { color: var(--fn); }
+.hljs-type, .hljs-built_in, .hljs-title.class_, .hljs-selector-class, .hljs-selector-id { color: var(--type); }
+.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-property, .hljs-template-variable, .hljs-selector-attr, .hljs-selector-pseudo { color: var(--attr); }
+.hljs-comment, .hljs-quote, .hljs-meta { color: var(--soft); }
+.hljs-comment { font-style: italic; }
+.hljs-subst { color: var(--ink); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong, .hljs-section { font-weight: 600; }
+.hljs-addition { color: var(--tip); background: color-mix(in srgb, var(--tip) 12%, transparent); }
+.hljs-deletion { color: var(--caution); background: color-mix(in srgb, var(--caution) 12%, transparent); }

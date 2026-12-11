@@ -28,7 +28,7 @@ effect fn handle(req: HttpRequest) -> HttpResponse = {
   let target = http.path(req)
   if not is_local(http.header(req, "host") ?? "") then http.response(403, "このホスト名では開けません")
   else match string.strip_prefix(target, "/.mdv/") {
-    some("settings") => save_settings(req)!,
+    some("settings") => answer_settings(req)!,
     some("version") => version(http.header(req, "x-mdv-path") ?? "/")!,
     some(name) => asset(name)!,
     none => show(target)!,
@@ -46,26 +46,28 @@ effect fn asset_dir() -> String = env.get("MDV_ASSETS") ?? path.join(
   ".local/share/mdv",
 )
 
-let SCRIPTS = ["app.js", "settings.js", "figures.js"]
+let SCRIPTS = ["app.js", "settings.js", "panel.js", "figures.js"]
+
+let STYLES = ["style.css", "themes.css", "fonts.css", "panel.css"]
 
 let VENDORED = ["highlight", "mermaid", "katex"]
 
-// What the page asks for by name: mdv's own files, the libraries, KaTeX's fonts.
+// What the page asks for by name: mdv's own files, the libraries, the fonts.
 local effect fn asset(name: String) -> HttpResponse = {
   let stem = path.stem(name)
-  let font = string.strip_prefix(name, "fonts/KaTeX_") ?? ""
+  let font = string.strip_prefix(name, "fonts/") ?? ""
   let plain = list.all(
     string.to_list(font),
     (c) => chars.is_ascii_alnum(c) or c == "-" or c == "_" or c == ".",
   )
   if list.contains(SCRIPTS, name) then script(name)!
   else if string.ends_with(name, ".js") and list.contains(VENDORED, stem) then script("vendor/${stem}.min.js")!
-  else if name == "style.css" then css(name)!
+  else if list.contains(STYLES, name) then css(name)!
   else if name == "katex.css" then css("vendor/katex.min.css")!
-  else if name == "hl-light.css" or name == "hl-dark.css" then css("vendor/" + name)!
-  else if plain and string.ends_with(font, ".woff2") then http.response(
+  else if plain and string.ends_with(font, ".woff2") then http.with_headers(
     200,
     http.typed("font/woff2", fs.read_bytes(path.join(asset_dir()!, "vendor/" + name))!),
+    [("Cache-Control", "max-age=86400")],
   )
   else http.response(404, "ありません")
 }
@@ -93,20 +95,17 @@ effect fn settings() -> String = match fs.read_text_if_exists(path.join(settings
 
 // Only mdv's own page can send the X-Mdv header: for another site the browser
 // asks first, and this server never says yes.
-local effect fn save_settings(req: HttpRequest) -> HttpResponse = {
-  let text = http.body(req)
+local effect fn answer_settings(req: HttpRequest) -> HttpResponse =
+  if http.header(req, "x-mdv") != some("settings") then http.response(403, "この要求は受け付けません")
+  else if http.method(req) == "POST" then save_settings(http.body(req))!
+  else http.response(200, settings()!)
+
+local effect fn save_settings(text: String) -> HttpResponse = {
   let is_object = match json.parse(text) {
     ok(v) => result.is_ok(value.as_object(v)),
     err(_) => false,
   }
-  if http.method(req) != "POST" or http.header(req, "x-mdv") != some("settings") then http.response(
-    403,
-    "この要求は受け付けません",
-  )
-  else if not is_object or string.byte_len(text) > SETTINGS_LIMIT then http.response(
-    400,
-    "設定として読めません",
-  )
+  if not is_object or string.byte_len(text) > SETTINGS_LIMIT then http.response(400, "設定として読めません")
   else {
     fs.mkdir_p(settings_dir()!)!
     fs.write_text(path.join(settings_dir()!, "settings.json"), text)!

@@ -66,20 +66,14 @@ if (formulas.length > 0) {
 
 // ── Figures ──
 
-const color = (name) => {
-  // Through a canvas, so that any CSS color becomes the hex Mermaid asks for.
-  const pen = document.createElement("canvas").getContext("2d");
-  pen.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return pen.fillStyle;
-};
-
 // A figure wider than the page is shrunk to fit; the button shows it at full size.
 const addSizeButton = (el) => {
   const figure = el.parentElement;
   const svg = el.querySelector("svg");
   const natural = svg.viewBox.baseVal.width;
   figure.querySelector(":scope > button")?.remove();
-  if (natural <= el.clientWidth) return;
+  // A few percent smaller reads as well as full size.
+  if (natural <= el.clientWidth * 1.1) return;
   const show = (full) => {
     svg.style.maxWidth = full ? "none" : `${natural}px`;
     svg.style.width = full ? `${natural}px` : "100%";
@@ -93,43 +87,62 @@ const addSizeButton = (el) => {
 
 const diagrams = [...document.querySelectorAll("pre.mermaid")].map((el) => ({ el, source: el.textContent }));
 
-// Mermaid draws one at a time: a theme chosen meanwhile waits for its turn.
-let drawing = Promise.resolve();
-const drawDiagrams = () => {
-  drawing = drawing.then(async () => {
-    mermaid.initialize({
-      startOnLoad: false, securityLevel: "strict", theme: "base",
-      themeVariables: {
-        darkMode: document.documentElement.dataset.scheme === "dark", background: color("--bg"), fontSize: "15px",
-        fontFamily: '-apple-system, "Hiragino Sans", sans-serif',
-        primaryColor: color("--faint"), primaryTextColor: color("--ink"), primaryBorderColor: color("--soft"),
-        secondaryColor: color("--faint"), tertiaryColor: color("--bg"), tertiaryBorderColor: color("--line"),
-        lineColor: color("--soft"), textColor: color("--ink"), edgeLabelBackground: color("--bg"),
-        clusterBkg: color("--bg"), clusterBorder: color("--line"), noteBkgColor: color("--faint"), noteTextColor: color("--ink"), noteBorderColor: color("--line"),
-      },
-    });
-    for (const [i, { el, source }] of diagrams.entries()) {
-      try {
-        const { svg } = await mermaid.render(`diagram-${i}`, source);
-        el.innerHTML = svg;
-        addSizeButton(el);
-      } catch (error) {
-        // The source stays readable, with the reason above it.
-        document.getElementById(`ddiagram-${i}`)?.remove();
-        el.textContent = `図にできませんでした: ${error.message}\n\n${source}`;
-      }
-    }
+// In the style sheet of a drawn figure a theme color becomes the variable it
+// came from, so the figure follows the theme at once. Colors that Mermaid
+// derives, and the ones a document gives (!important), stay until it is redrawn.
+const followTheme = (svg, colors) => {
+  const names = new Map(Object.entries(colors).map(([name, hex]) => [hex, name]).reverse());
+  const swap = (css) => css.replace(/#[0-9a-f]{6}\b(?!\s*!important)/gi, (hex) => (names.has(hex.toLowerCase()) ? `var(--${names.get(hex.toLowerCase())})` : hex));
+  return svg.replace(/<style>[\s\S]*?<\/style>/, swap);
+};
+
+// Mermaid first removes what has the id it is given, so each drawing has its
+// own: the old figure stays until the new one is there.
+let round = 0;
+const drawDiagrams = async () => {
+  round += 1;
+  const c = mdv.colorsOf(mdv.shown());
+  const font = `${mdv.family(mdv.settings.font)}, "Hiragino Sans", sans-serif`;
+  // Mermaid measures the text, so the font has to be there first.
+  await document.fonts.load(`15px ${font}`, "あa");
+  mermaid.initialize({
+    startOnLoad: false, securityLevel: "strict", theme: "base", look: "classic",
+    themeVariables: {
+      darkMode: mdv.shown().scheme === "dark", background: c.bg, fontSize: "15px", fontFamily: font,
+      primaryColor: c.faint, primaryTextColor: c.ink, primaryBorderColor: c.soft,
+      secondaryColor: c.faint, tertiaryColor: c.bg, tertiaryBorderColor: c.line,
+      lineColor: c.soft, textColor: c.ink, edgeLabelBackground: c.bg,
+      clusterBkg: c.bg, clusterBorder: c.line, noteBkgColor: c.faint, noteTextColor: c.ink, noteBorderColor: c.line,
+    },
   });
+  for (const [i, { el, source }] of diagrams.entries()) {
+    const id = `diagram-${round}-${i}`;
+    try {
+      const { svg } = await mermaid.render(id, source);
+      el.innerHTML = followTheme(svg, c);
+      addSizeButton(el);
+    } catch (error) {
+      // The source stays readable, with the reason above it.
+      document.getElementById(`d${id}`)?.remove();
+      el.textContent = `図にできませんでした: ${error.message}\n\n${source}`;
+    }
+  }
 };
 
 if (diagrams.length > 0) {
   load("/.mdv/mermaid.js").then(() => {
-    drawDiagrams();
-    let shown = document.documentElement.dataset.theme;
-    document.addEventListener("mdv:theme", () => {
-      const now = document.documentElement.dataset.theme;
-      if (now !== shown) drawDiagrams();
-      shown = now;
+    // One drawing at a time, and only for a look that is chosen and has settled.
+    const look = () => JSON.stringify([mdv.colorsOf(mdv.shown()), mdv.settings.font]);
+    let drawing = drawDiagrams();
+    let drawn = look();
+    let settling;
+    document.addEventListener("mdv:theme", ({ detail }) => {
+      clearTimeout(settling);
+      if (detail.preview || look() === drawn) return;
+      settling = setTimeout(() => {
+        drawn = look();
+        drawing = drawing.then(drawDiagrams);
+      }, 300);
     });
   });
 }

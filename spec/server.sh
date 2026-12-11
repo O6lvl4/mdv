@@ -39,9 +39,10 @@ done
 
 # The assets are a fixed set.
 expect 200 'a font' "$base/.mdv/fonts/KaTeX_Main-Regular.woff2"
-expect 404 'a path in a font name' "$base/.mdv/fonts/KaTeX_../../app.js"
+expect 404 'a path in a font name' "$base/.mdv/fonts/../../fonts/a.woff2"
 expect 404 'a path out of the assets' "$base/.mdv/../../../etc/passwd"
-for a in settings.js app.js figures.js highlight.js mermaid.js katex.js katex.css style.css hl-light.css hl-dark.css; do
+for a in settings.js app.js panel.js figures.js highlight.js mermaid.js katex.js katex.css style.css themes.css fonts.css panel.css \
+  $(sed -n 's|.*url(/.mdv/\([^)]*\)).*|\1|p' assets/fonts.css); do
   expect 200 "$a" "$base/.mdv/$a"
 done
 
@@ -49,7 +50,9 @@ done
 saved="$dir/home/.config/mdv/settings.json"
 post() { expect "$1" "$2" -X POST --data-binary "$3" "$base/.mdv/settings" -H "${4:-X-Mdv: settings}"; }
 post 403 'a post without the header' '{}' 'X-Other: 1'
-expect 403 'a get of the settings' -H 'X-Mdv: settings' "$base/.mdv/settings"
+expect 403 'a get without the header' "$base/.mdv/settings"
+expect 200 'the settings before any' -H 'X-Mdv: settings' "$base/.mdv/settings"
+[ "$(cat "$dir/body")" = '{}' ] || fail 'settings from nowhere'
 expect 403 'another host name' -H 'Host: evil.example' "$base/"
 post 400 'broken JSON' '{'
 post 400 'an array' '[]'
@@ -59,6 +62,7 @@ post 400 'too large a body' "@$dir/big"
 post 200 'the settings' '{"css":"\"><script>x</script>"}'
 [ "$(cat "$saved")" = '{"css":"\"><script>x</script>"}' ] || fail 'the settings were not saved as sent'
 ! curl -s -X OPTIONS -D - -o /dev/null -H 'Origin: https://evil.example' "$base/.mdv/settings" | grep -qi '^access-control-allow' || fail 'another site is allowed in'
+curl -s -H 'X-Mdv: settings' "$base/.mdv/settings" | cmp -s - "$saved" || fail 'the settings do not come back as saved'
 expect 200 'a page with settings' "$base/a.md"
 ! grep -q '<script>x' "$dir/body" || fail 'the settings broke out of their attribute'
 echo 'server: ok'

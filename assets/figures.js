@@ -114,7 +114,7 @@
         const light = Math.abs(normal[0] * 0.3 + normal[1] * 0.6 - normal[2] * 0.74) / (Math.hypot(...normal) || 1);
         faces.push({ corners: [p, q, r], depth: p[2] + q[2] + r[2], light });
       }
-      const link = getComputedStyle(canvas).getPropertyValue("--link");
+      const { link } = mdv.colorsOf(mdv.shown());
       const scale = Math.min(w, h) * 0.95;
       // The farthest first, so the near ones cover them.
       for (const { corners, light } of faces.sort((a, b) => b.depth - a.depth)) {
