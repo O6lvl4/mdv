@@ -1,6 +1,10 @@
-// server — the files under the root, for the page in web/. It holds no state:
+// server — the files under a root, for the page in web/. It holds no state:
 // the root is found again from the command line, so every worker answers the
 // same way. The page asks under /-/ and everything else is the page itself.
+//
+// The reader can also give the page a path that is elsewhere. Its root is then
+// named in the request (?root=), and only together with the key, which the
+// command makes anew each time and tells to the page it opens and no other.
 import env
 import fs
 import html
@@ -12,20 +16,27 @@ import self.place
 /// The absolute path of the file or directory named on the command line.
 effect fn opened() -> String = {
   let named = env.args()! |> list.filter((a) => not string.starts_with(a, "--")) |> list.first
-  let given = named ?? "."
-  path.normalize(if path.is_absolute(given) then given
-  else path.join(env.cwd()!, given))
+  full_path(named ?? ".")!
 }
+
+/// A path as it is typed, made absolute: "~" is the home directory, and the rest starts where the command runs.
+effect fn full_path(given: String) -> String = path.normalize(if given == "~" or string.starts_with(given, "~/") then path.join(
+  env.get("HOME") ?? "/",
+  "." + string.drop(given, 1),
+)
+else if path.is_absolute(given) then given
+else path.join(env.cwd()!, given))
 
 effect fn handle(req: HttpRequest) -> HttpResponse = {
   let target = http.path(req)
   let asked = (kind: String) => string.strip_prefix(target, "/-/${kind}/")
   if not is_local(http.header(req, "host") ?? "") then http.response(403, "このホスト名では開けません")
   else if target == "/-/settings" then answer_settings(req)!
+  else if string.starts_with(target, "/-/find?") then find(req)!
   else match (asked("file"), asked("list"), asked("stamp")) {
-    (some(p), _, _) => under_root(p, file)!,
-    (_, some(p), _) => under_root(p, listing)!,
-    (_, _, some(p)) => under_root(p, stamp)!,
+    (some(p), _, _) => under_root(req, p, file)!,
+    (_, some(p), _) => under_root(req, p, listing)!,
+    (_, _, some(p)) => under_root(req, p, stamp)!,
     _ => app(target)!,
   }
 }
@@ -88,12 +99,55 @@ local effect fn index() -> HttpResponse = {
 }
 
 // ── The files ──
-local effect fn under_root(target: String, answer: effect (String, String) -> HttpResponse) -> HttpResponse = match place.from_url(target) {
-  ok(relative) => match answer(place.root_of(opened()!)!, relative) {
+local effect fn under_root(req: HttpRequest, target: String, answer: effect (String, String) -> HttpResponse) -> HttpResponse = match (root_for(req), place.from_url(target)) {
+  (err(e), _) => http.response(403, e),
+  (_, err(e)) => http.response(403, e),
+  (ok(root), ok(relative)) => match answer(root, relative) {
     ok(response) => response,
     err(_) => http.response(404, "${relative} を読めません"),
   },
-  err(e) => http.response(403, e),
+}
+
+/// What a request says under a name, "" when it does not.
+fn said(req: HttpRequest, name: String) -> String = match http.query_params(req) {
+  ok(pairs) => pairs |> list.find((p) => p.0 == name) |> option.map((p) => p.1) ?? "",
+  err(_) => "",
+}
+
+/// The name under which the process keeps its key. Without one, no request holds it.
+let KEY = "MDV_KEY"
+
+local effect fn holds_key(req: HttpRequest) -> Bool = {
+  let key = env.get(KEY) ?? ""
+  key != "" and string.is_equal_constant_time(said(req, "key"), key)
+}
+
+local effect fn root_for(req: HttpRequest) -> String = {
+  let root = said(req, "root")
+  if root == "" then place.root_of(opened()!)!
+  else {
+    guard holds_key(req)! else err(NO_KEY)
+    guard path.is_absolute(root) else err("ルートは絶対パスで指定します")
+    path.normalize(root)
+  }
+}
+
+let NO_KEY = "mdv コマンドが表示した URL から開き直してください"
+
+/// Where a path the reader gave is: its root, "" for the one of the command line, and the path under it.
+local effect fn find(req: HttpRequest) -> HttpResponse = {
+  let full = full_path(said(req, "path"))!
+  if not holds_key(req)! then http.response(403, NO_KEY)
+  else if not fs.exists(full)! then http.response(404, "${full} がありません")
+  else {
+    let root = place.root_of(full)!
+    let named = if root == place.root_of(opened()!)! then "" else root
+    let at = place.to_url(path.relative_to(full, root) ?? "")
+    http.json(
+      200,
+      json.stringify(value.object([("root", value.string(named)), ("at", value.string(at))])),
+    )
+  }
 }
 
 // Read through the root's handle, so a symbolic link cannot lead outside it.

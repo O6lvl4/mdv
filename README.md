@@ -8,7 +8,7 @@ document never leaves the machine. The interface is in Japanese.
 
 ## Opening a document
 
-Drop a file or a folder on the page, choose one, or paste text.
+Drop a file or a folder on the page, choose one, or paste its path. Pasted text is read as a document.
 
 | | Chrome, Edge | Safari, Firefox |
 | --- | --- | --- |
@@ -21,6 +21,17 @@ Drop a file or a folder on the page, choose one, or paste text.
 
 A file that is opened alone cannot show the images beside it: a browser gives a page only what the
 reader has chosen. Open its folder once, and later its files open inside it.
+
+### By its path
+
+Paste a path anywhere on the page, or press `/` or ⌘K for a field. It may be written the way it was
+copied: `~/docs/a.md`, `/Users/me/docs/a.md:12`, `docs/a.md#heading`, `file:///…`, in quotes, or with
+a terminal's `\ `. A relative path starts at the opened folder, then at the document that is shown.
+
+A page cannot read a path it was not given. The first time, it asks for a folder that holds the path;
+choose a high one, such as `~/workspace`, and every path under it opens from then on. A browser does
+not tell a page where a folder is, so the page asks once before it takes a folder it knows only by name.
+Chrome and Edge keep this between visits; Safari and Firefox until the page is closed.
 
 Any web server can serve `dist/` (`make build`) in place of the address above.
 
@@ -35,7 +46,7 @@ mdv README.md --no-open  # serve without opening the browser
 mdv README.md --html     # print the rendered body and exit
 ```
 
-Ctrl-C ends it. It needs Almide 0.71 or later, on macOS or Linux:
+Its page opens any path of the machine, with nothing to allow first. Ctrl-C ends it. It needs Almide 0.71 or later, on macOS or Linux:
 
 ```bash
 make install   # ~/.local/bin/mdv and ~/.local/share/mdv
@@ -98,6 +109,8 @@ Settings, and which files were opened, are kept in the browser. The command keep
 
 - The root is the repository the file belongs to, or its directory outside one. A URL cannot leave
   it through `..`, and a symbolic link is not followed, even one that stays inside.
+- A path the reader gives may have another root. Such a request needs a key that is made anew for
+  each run and told only to the page the command opens.
 - A hidden file or directory is closed, except for the Markdown and images in it.
 - The server listens on `127.0.0.1` and answers only to that name and `localhost`.
 
@@ -108,13 +121,14 @@ Settings, and which files were opened, are kept in the browser. The command keep
 | `core/` | Markdown to HTML: blocks, inline text, the HTML a document may use |
 | `web/` | the page |
 | `web/sources.js` | where files come from: a folder, a file, a drop, the command |
+| `web/paths.js` | what is a path, and where a folder is |
 | `web/app.js`, `web/document.js`, `web/figures.js` | moving between documents, and finishing one |
 | `web/settings.js`, `web/panel.js`, `web/themes.css`, `web/fonts.css` | the settings, the panel, the themes, the fonts |
 | `web/vendor/` | Mermaid 12.4.1, KaTeX 0.16.47 (MIT), highlight.js 11.12.0 (BSD-3-Clause), the fonts (SIL OFL 1.1), and their licenses |
 | `src/` | the command |
 | `tools/` | `pack.sh` builds `dist/`, `publish.sh` puts it on the `gh-pages` branch, `emoji.mjs` writes the emoji table, `contrast.mjs` checks that every color of every theme can be read |
 
-`make test` runs the type checks, the tests, and `spec/server.sh` against a running command.
+`make test` runs the type checks, the tests, and `spec/server.sh` against a running command. It needs Node 22 or later.
 `spec/browser/` has the page read real files in Chrome, Firefox and WebKit:
 
 ```bash

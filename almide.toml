@@ -1,6 +1,6 @@
 [package]
 name = "mdv"
-version = "0.4.0"
+version = "0.5.0"
 description = "A Markdown viewer: GitHub-style rendering in the browser, reloaded on save. Written in Almide."
 
 [dependencies]
@@ -11,12 +11,13 @@ mdvcore = { path = "core" }
 media = { "self" = ["text/javascript", "application/wasm", "application/manifest+json", "image/svg+xml"] }
 
 # A viewer opens the file it is told to, so fs.read is every place. What the
-# browser can ask for is narrower: src/place.almd keeps it under the root.
+# browser can ask for is narrower: src/place.almd keeps it under a root, and
+# a root other than the opened one needs the key of this run (src/server.almd).
 # fs.write is every place because the list has no way to name the home
 # directory. The one file written is ~/.config/mdv/settings.json, by
 # save_settings in src/server.almd; /dev/null is where `open` logs.
 [permissions]
-allow = ["FS.read", "FS.write", "Net.listen", "IO.stdout", "Env.read", "Proc"]
+allow = ["FS.read", "FS.write", "Net.listen", "IO.stdout", "Env.read", "Env.write", "Rand", "Proc"]
 fs = { read = ["*"], write = ["*"] }
-env = ["MDV_WEB", "HOME"]
+env = ["MDV_WEB", "HOME", "MDV_KEY"]
 proc = ["open", "xdg-open"]

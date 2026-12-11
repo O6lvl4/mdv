@@ -13,6 +13,7 @@ test: build
 	almide check
 	almide test
 	spec/server.sh bin/mdv
+	node --test spec/paths.test.mjs
 
 # An install under another PREFIX finds its page with MDV_WEB=$(SHARE).
 install: build

@@ -90,6 +90,14 @@ const check = async (name, act) => {
 const title = (page, text) => page.locator("main h1", { hasText: text }).waitFor({ timeout: 8000 });
 const text = (page) => page.locator("main").innerText();
 
+const paste = (page, text) => page.evaluate((given) => {
+  const data = new DataTransfer();
+  data.setData("text/plain", given);
+  // Firefox gives an event made by a script no clipboard of its own.
+  const target = document.activeElement ?? document.body;
+  target.dispatchEvent(Object.defineProperty(new Event("paste", { bubbles: true, cancelable: true }), "clipboardData", { value: data }));
+}, text);
+
 /// What holds wherever the documents come from. The page shows a.md.
 const reading = async (page, { live }) => {
   await check("a document cannot run a script", async () => {
@@ -143,6 +151,17 @@ const reading = async (page, { live }) => {
     await page.goBack();
     await title(page, "一つ目");
   });
+  await check("a pasted path opens, from the root and from beside the document", async () => {
+    await paste(page, "sub/b.md:12");
+    await title(page, "二つ目");
+    await paste(page, "../a.md#終わり");
+    await title(page, "一つ目");
+    assert.match(page.url(), /#%E7%B5%82%E3%82%8F%E3%82%8A$/);
+    await page.goBack();
+    await title(page, "二つ目");
+    await page.goBack();
+    await title(page, "一つ目");
+  });
   if (!live) return;
   await check("a save is followed, and the place stays", async () => {
     await page.evaluate(() => scrollTo(0, 700));
@@ -158,6 +177,43 @@ const reload = (page) => check("a reload stays in the document", async () => {
   await page.reload();
   await title(page, "一つ目");
 });
+
+const byPath = async (page, url) => {
+  const isAsking = () => page.getByText("選んでもらったフォルダの中だけ").waitFor();
+  await page.goto(url);
+  await check("a path that was never allowed asks for its folder, and opens in it", async () => {
+    await page.locator(".hero .path input").focus();
+    await paste(page, "/Users/me/w/資料/x.md");
+    await isAsking();
+    assert.equal(await page.locator(".recent").count(), 1);
+    await page.getByRole("button", { name: "フォルダを選ぶ" }).click();
+    await title(page, "甲");
+  });
+  await check("the next path opens at once, however it is written", async () => {
+    await paste(page, "~/w/資料/y.md:3");
+    await title(page, "乙");
+    await page.keyboard.press("/");
+    await page.locator("#goto input").fill("'/Users/me/w/資料/x.md'");
+    await page.keyboard.press("Enter");
+    await title(page, "甲");
+    assert.equal(await page.locator("#goto").isVisible(), false);
+  });
+  await check("a folder of the same name elsewhere is not mistaken for it", async () => {
+    await paste(page, "/Users/me/other/資料/x.md");
+    await isAsking();
+    assert.equal(await page.locator(".recent").count(), 0);
+  });
+  await check("a path with nothing at it says so", async () => {
+    await page.goto(url);
+    await title(page, "Markdown を読む");
+    await paste(page, "/Users/me/w/資料/none.md");
+    await page.locator(".told", { hasText: "このパスはありません" }).waitFor();
+  });
+  await check("text that only begins like a document is still read", async () => {
+    await paste(page, "README.md の使い方");
+    await page.getByText("README.md の使い方").waitFor();
+  });
+};
 
 // The pickers and the question for leave are windows of the browser, which a
 // test cannot press. The private file system of the page has the same handles
@@ -196,6 +252,7 @@ const keptAccess = async (page, url) => {
     await page.locator("a[data-at='y.md']").waitFor();
     assert.equal(await page.getByText("フォルダを開いて全部読む").count(), 0);
   });
+  await byPath(page, url);
   await check("what was opened is on the start page, once each", async () => {
     await page.goto(url);
     await page.locator(".recent").waitFor();
@@ -259,9 +316,18 @@ const chrome = async () => {
     await title(page, "一つ目");
   });
   await reading(page, { live: true });
+  await check("the first whole path asks which folder it is, the next opens at once", async () => {
+    await paste(page, join(folder, "sub/b.md"));
+    await page.locator(".recent button", { hasText: "文書/" }).click();
+    await title(page, "二つ目");
+    await paste(page, `file://${encodeURI(join(folder, "a.md"))}`);
+    await title(page, "一つ目");
+  });
   await check("after a reload Chrome asks for the folder again, and the page says so", async () => {
     await page.reload();
     await title(page, "文書");
+    await page.getByText("読む許可が要ります").waitFor();
+    await paste(page, join(folder, "sub/b.md"));
     await page.getByText("読む許可が要ります").waitFor();
   });
   await keptAccess(page, url);
@@ -298,14 +364,25 @@ const other = (browser) => async () => {
     await title(page, "一つ目");
   });
   await reading(page, { live: false });
+  await check("a whole path opens in the folder that is shown", async () => {
+    await paste(page, join(folder, "sub/b.md"));
+    await page.locator(".recent button", { hasText: "文書/" }).click();
+    await title(page, "二つ目");
+    await paste(page, join(folder, "a.md"));
+    await title(page, "一つ目");
+  });
+  await page.goto(url);
+  await check("a whole path asks for its folder, and opens in it", async () => {
+    await title(page, "Markdown を読む");
+    await paste(page, join(folder, "sub/b.md"));
+    const asked = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "フォルダを選ぶ" }).click();
+    await (await asked).setFiles(folder);
+    await title(page, "二つ目");
+  });
   await page.goto(url);
   await check("pasted text is read", async () => {
-    await page.evaluate(() => {
-      const data = new DataTransfer();
-      data.setData("text/plain", "# 貼った\n\n本文");
-      // Firefox gives an event made by a script no clipboard of its own.
-      document.body.dispatchEvent(Object.defineProperty(new Event("paste", { bubbles: true }), "clipboardData", { value: data }));
-    });
+    await paste(page, "# 貼った\n\n本文");
     await title(page, "貼った");
   });
   await page.goto(url);
@@ -313,6 +390,43 @@ const other = (browser) => async () => {
   assert.deepEqual(errors, []);
   await started.close();
   close();
+};
+
+const elsewhere = async (page, home) => {
+  const away = join(work, "よそ の場所");
+  mkdirSync(away);
+  writeFileSync(join(away, "c.md"), "# 三つ目\n\n![絵](dot.png) [隣へ](d.md)");
+  writeFileSync(join(away, "d.md"), "# 四つ目\n\n[戻る](c.md)");
+  writeFileSync(join(away, "dot.png"), PIXEL);
+  writeFileSync(join(home, "h.md"), "# 家");
+  await check("the key does not stay in the address", () => assert.ok(!page.url().includes("key=")));
+  await check("a whole path of another place opens, with its images and links", async () => {
+    await paste(page, join(away, "c.md"));
+    await title(page, "三つ目");
+    await page.waitForFunction(() => document.querySelector('img[alt="絵"]')?.naturalWidth === 1);
+    await page.getByText("隣へ").click();
+    await title(page, "四つ目");
+    await page.reload();
+    await title(page, "四つ目");
+    await page.goBack();
+    await title(page, "三つ目");
+    appendFileSync(join(away, "c.md"), "\n\nよその追記");
+    await page.getByText("よその追記").waitFor({ timeout: 5000 });
+  });
+  await check("a path from the home directory opens from the field", async () => {
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.locator("#goto input").fill("~/none.md");
+    await page.keyboard.press("Enter");
+    await page.locator(".told", { hasText: "none.md がありません" }).waitFor();
+    await page.locator("#goto input").fill("~/h.md");
+    await page.keyboard.press("Enter");
+    await title(page, "家");
+  });
+  await check("a path of the first root opens in it again", async () => {
+    await paste(page, join(folder, "a.md"));
+    await title(page, "一つ目");
+    assert.ok(!page.url().includes("open="));
+  });
 };
 
 const command = async () => {
@@ -326,6 +440,7 @@ const command = async () => {
   await title(page, "一つ目");
   await reading(page, { live: true });
   await reload(page);
+  await elsewhere(page, home);
   await settings(page);
   await check("the settings are in the file of the command", () => assert.equal(JSON.parse(readFileSync(join(home, ".config/mdv/settings.json"), "utf8")).light, "sepia"));
   await check("a stopped command is told", async () => {

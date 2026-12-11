@@ -5,11 +5,13 @@
 //   mdv <path> --no-open        serve without opening the browser
 import env
 import fs
+import hex
 import http
 import io
 import net
 import path
 import process
+import random
 import mdvcore.body
 import self.place
 import self.server
@@ -34,7 +36,8 @@ effect fn serve(file: String, open: Bool) -> Unit = {
   let app = server.app_dir()!
   guard fs.exists(path.join(app, "index.html"))! else err("${app} に表示用のファイルがありません（make install で入ります）")
   let port = free_port()!
-  let at = "http://127.0.0.1:${port}/?at=" + place.to_url(path.relative_to(file, root) ?? "")
+  let key = hex.encode(random.bytes(16))
+  let at = "http://127.0.0.1:${port}/?at=" + place.to_url(path.relative_to(file, root) ?? "") + "&key=${key}"
   println("${at}\nCtrl-C で終わります")
   if open then {
     // Each command is a literal: the permission table names both, and no other can run.
@@ -44,6 +47,8 @@ effect fn serve(file: String, open: Bool) -> Unit = {
     )!
     else process.spawn_detached(process.ProcessCommand { cmd: "xdg-open", args: [at] }, "/dev/null")!
   } else ()
+  // The workers of the server share nothing of this function but the environment.
+  env.set(server.KEY, key)!
   http.serve_with_limits(
     port,
     (req) => server.handle(req)!,

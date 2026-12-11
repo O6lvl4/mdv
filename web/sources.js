@@ -54,42 +54,65 @@ export const giveBackBefore = (turn) => {
   lent = lent.filter((l) => l.turn >= turn);
 };
 
-/// The files of the mdv that serves this page.
-export class ServerSource {
-  id = "";
-  name = "ルート";
+// The command tells its key to the page it opens, in the address; a later page
+// of the same command finds it here.
+const KEY = "mdv.key";
+export const takeKey = () => {
+  const query = new URLSearchParams(location.search);
+  const key = query.get("key");
+  if (key === null) return;
+  localStorage.setItem(KEY, key);
+  query.delete("key");
+  history.replaceState(history.state, "", `?at=${encodePath(query.get("at") ?? "")}${location.hash}`);
+};
 
-  async #ask(kind, path) {
-    const response = await fetch(`-/${kind}/${encodePath(path)}`, { cache: "no-store" });
-    if (!response.ok) throw new Missing(await response.text());
-    return response;
+const ask = async (what, fields = {}) => {
+  const query = new URLSearchParams(fields);
+  const response = await fetch(`-/${what}${query.size === 0 ? "" : `?${query}`}`, { cache: "no-store" });
+  if (!response.ok) throw new Missing(await response.text());
+  return response;
+};
+
+/// The files of the mdv that serves this page. `id` is the root, "" for the
+/// one the command was given.
+export class ServerSource {
+  constructor(root = "") {
+    Object.assign(this, { id: root, name: root === "" ? "ルート" : root.split("/").at(-1) || "/" });
+    this.fields = root === "" ? {} : { root, key: localStorage.getItem(KEY) ?? "" };
+  }
+
+  /// The source and the path in it of any path of this machine.
+  static async find(path) {
+    const { root, at } = await (await ask("find", { path, key: localStorage.getItem(KEY) ?? "" })).json();
+    return { source: new ServerSource(root), at: at.split("/").map(decode).join("/") };
   }
 
   async open(path) {
     const stamp = await this.stamp(path);
     if (!isMarkdown(path)) {
       try {
-        return { ...(await (await this.#ask("list", path)).json()), stamp };
+        return { ...(await (await ask(`list/${encodePath(path)}`, this.fields)).json()), stamp };
       } catch (error) {
         if (!(error instanceof Missing)) throw error;
       }
     }
-    return { text: await (await this.#ask("file", path)).text(), stamp };
+    return { text: await (await ask(`file/${encodePath(path)}`, this.fields)).text(), stamp };
   }
 
   async stamp(path) {
-    return (await this.#ask("stamp", path)).text();
+    return (await ask(`stamp/${encodePath(path)}`, this.fields)).text();
   }
 
   async image(path) {
-    return isImage(path) ? `-/file/${encodePath(path)}` : null;
+    return isImage(path) ? `-/file/${encodePath(path)}${this.id === "" ? "" : `?${new URLSearchParams(this.fields)}`}` : null;
   }
 }
 
-/// A folder the reader has opened, read as it is now each time.
+/// A folder the reader has opened, read as it is now each time. `base` is
+/// where it is, when the reader has told.
 export class FolderSource {
-  constructor(handle, id) {
-    Object.assign(this, { handle, id, name: handle.name });
+  constructor(handle, id, base) {
+    Object.assign(this, { handle, id, base, name: handle.name });
   }
 
   async #find(path) {
@@ -241,19 +264,31 @@ export const opened = async () => {
 
 export const forget = (id) => store("readwrite", (s) => s.delete(id));
 
-/// Keeps a handle and answers its id, the same one for the same file or folder.
-export const remember = async (handle) => {
+/// Keeps a handle, and where it is if that is known. Answers its id, the same
+/// one for the same file or folder.
+export const remember = async (handle, base) => {
   const all = await opened();
   let known;
   for (const record of all) if (await record.handle.isSameEntry(handle)) known = record;
   const id = known?.id ?? crypto.randomUUID().slice(0, 8);
   try {
-    await store("readwrite", (s) => s.put({ id, handle, name: handle.name, kind: handle.kind, at: Date.now() }));
+    await store("readwrite", (s) => s.put({ id, handle, name: handle.name, kind: handle.kind, at: Date.now(), base: base ?? known?.base }));
     for (const old of all.filter((r) => r.id !== id).slice(KEEP - 1)) await forget(old.id);
   } catch {
     // Not kept: the file is open all the same.
   }
   return id;
+};
+
+/// Whether a source has something at a path.
+export const has = async (source, path) => {
+  try {
+    await source.open(path);
+    return true;
+  } catch (error) {
+    if (error instanceof Missing) return false;
+    throw error;
+  }
 };
 
 /// The folder opened before that holds this file: { record, path }, or undefined.

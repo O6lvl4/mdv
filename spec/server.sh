@@ -7,6 +7,7 @@ dir=$(mktemp -d)
 mkdir -p "$dir/in/sub" "$dir/out" "$dir/home"
 echo '# inside' > "$dir/in/a.md"
 echo '# secret' > "$dir/out/secret.md"
+echo 'key = 1' > "$dir/out/.env"
 ln -s "$dir/out/secret.md" "$dir/in/link.md"
 ln -s "$dir/out" "$dir/in/linkdir"
 
@@ -39,6 +40,30 @@ done
 expect 403 'a path out of the root' "$base/-/file/../../etc/passwd"
 expect 403 'an encoded path out of the root' "$base/-/file/%2e%2e/out/secret.md"
 expect 403 'a hidden file' "$base/-/file/.env"
+
+# A path elsewhere is open to the page that has the key, and to no other.
+key=$(sed -n '1s|.*&key=\([0-9a-f]*\)$|\1|p' "$dir/log")
+[ ${#key} = 32 ] || fail "the key is '$key'"
+out="root=$dir/out"
+for k in '' "&key=" "&key=${key%?}" "&key=${key}0"; do
+  expect 403 "a file elsewhere with '$k'" "$base/-/file/secret.md?$out$k"
+  expect 403 "a list elsewhere with '$k'" "$base/-/list/?$out$k"
+  expect 403 "a time elsewhere with '$k'" "$base/-/stamp/secret.md?$out$k"
+  expect 403 "a search with '$k'" "$base/-/find?path=$dir/out/secret.md$k"
+done
+expect 200 'a search' "$base/-/find?path=$dir/out/secret.md&key=$key"
+[ "$(cat "$dir/body")" = "{\"root\":\"$dir/out\",\"at\":\"secret.md\"}" ] || fail "found $(cat "$dir/body")"
+expect 200 'a search under the root' "$base/-/find?path=$dir/in/sub/../a.md&key=$key"
+[ "$(cat "$dir/body")" = '{"root":"","at":"a.md"}' ] || fail "found $(cat "$dir/body")"
+expect 200 'a search from the home directory' "$base/-/find?path=~/&key=$key"
+grep -q "\"root\":\"$dir/home\",\"at\":\"\"" "$dir/body" || fail "found $(cat "$dir/body")"
+expect 200 'a search from where the command runs' "$base/-/find?path=README.md&key=$key"
+expect 404 'a search for nothing' "$base/-/find?path=$dir/none.md&key=$key"
+expect 200 'a file elsewhere' "$base/-/file/secret.md?$out&key=$key"
+grep -q '^# secret' "$dir/body" || fail 'a file elsewhere does not come as it is'
+expect 403 'a hidden file elsewhere' "$base/-/file/.env?$out&key=$key"
+expect 403 'a path out of a root elsewhere' "$base/-/file/../in/a.md?$out&key=$key"
+expect 403 'a relative root' "$base/-/file/a.md?root=in&key=$key"
 
 # The page is the files of dist/ and nothing beside them.
 for a in $(sed -n 's/^const FILES = \[\(.*\)\];/\1/p' dist/sw.js | tr -d '"' | tr ',' ' '); do
