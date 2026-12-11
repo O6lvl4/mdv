@@ -5,15 +5,13 @@
 //   mdv <path> --no-open        serve without opening the browser
 import env
 import fs
-import html
 import http
 import io
 import net
 import path
 import process
-import self.block
+import mdvcore.body
 import self.place
-import self.render
 import self.server
 
 let USAGE = """
@@ -33,13 +31,18 @@ effect fn free_port() -> Int = {
 
 effect fn serve(file: String, open: Bool) -> Unit = {
   let root = place.root_of(file)!
-  let assets = server.asset_dir()!
-  guard fs.exists(path.join(assets, "app.js"))! else err("${assets} に表示用のファイルがありません（make install で入ります）")
+  let app = server.app_dir()!
+  guard fs.exists(path.join(app, "index.html"))! else err("${app} に表示用のファイルがありません（make install で入ります）")
   let port = free_port()!
-  let at = "http://127.0.0.1:${port}" + place.to_url(path.relative_to(file, root) ?? "")
+  let at = "http://127.0.0.1:${port}/?at=" + place.to_url(path.relative_to(file, root) ?? "")
   println("${at}\nCtrl-C で終わります")
   if open then {
-    let _ = process.spawn_detached(process.ProcessCommand { cmd: "open", args: [at] }, "/dev/null")!
+    // Each command is a literal: the permission table names both, and no other can run.
+    let _ = if env.os() == "macos" then process.spawn_detached(
+      process.ProcessCommand { cmd: "open", args: [at] },
+      "/dev/null",
+    )!
+    else process.spawn_detached(process.ProcessCommand { cmd: "xdg-open", args: [at] }, "/dev/null")!
   } else ()
   http.serve_with_limits(
     port,
@@ -55,7 +58,7 @@ effect fn main() -> Unit = {
   if list.is_empty(args) or flag("--help") then println(USAGE)
   else {
     guard fs.exists(file)! else err("${file} がありません")
-    if flag("--html") then println(html.to_string(render.document(block.parse(fs.read_text(file)!)).body))
+    if flag("--html") then println(body.of_text(fs.read_text(file)!))
     else serve(file, not flag("--no-open"))!
   }
 }

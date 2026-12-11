@@ -1,0 +1,7 @@
+// body — the whole way from Markdown text to HTML. No input, no output.
+import html
+import self.block
+import self.render
+
+/// The body of a page. It holds no script and no URL of a kind that runs one.
+fn of_text(text: String) -> String = html.to_string(render.document(block.parse(text)).body)

@@ -10,7 +10,7 @@ echo '# secret' > "$dir/out/secret.md"
 ln -s "$dir/out/secret.md" "$dir/in/link.md"
 ln -s "$dir/out" "$dir/in/linkdir"
 
-HOME="$dir/home" MDV_ASSETS="$(pwd)/assets" "$mdv" "$dir/in/a.md" --no-open > "$dir/log" &
+HOME="$dir/home" MDV_WEB="$(pwd)/dist" "$mdv" "$dir/in/a.md" --no-open > "$dir/log" &
 pid=$!
 trap 'kill $pid; rm -r "$dir"' EXIT
 until [ -s "$dir/log" ]; do sleep 0.1; done
@@ -25,33 +25,35 @@ expect() { # <status> <what> <curl arguments…>
 }
 
 # A symbolic link out of the root gives away neither names nor times.
-expect 200 'a file' "$base/a.md"
-expect 200 'the root' "$base/"
-! grep -q linkdir "$dir/body" || fail 'the root lists a link'
-expect 200 'a directory' "$base/sub"
-expect 404 'a link to a file' "$base/link.md"
-expect 404 'a link to a directory' "$base/linkdir"
-expect 404 'a file behind a link' "$base/linkdir/secret.md"
-for p in linkdir linkdir/secret.md link.md; do
-  [ -z "$(curl -s -H "X-Mdv-Path: /$p" "$base/.mdv/version")" ] || fail "the time of /$p is shown"
+expect 200 'a file' "$base/-/file/a.md"
+grep -q '^# inside' "$dir/body" || fail 'a file does not come as it is'
+expect 200 'the root' "$base/-/list/"
+grep -q '"files":\["a.md"\]' "$dir/body" || fail "the root lists $(cat "$dir/body")"
+expect 200 'a directory' "$base/-/list/sub"
+for p in link.md linkdir linkdir/secret.md; do
+  expect 404 "the file $p" "$base/-/file/$p"
+  expect 404 "the list $p" "$base/-/list/$p"
+  [ -z "$(curl -s "$base/-/stamp/$p")" ] || fail "the time of $p is shown"
 done
-[ -n "$(curl -s -H 'X-Mdv-Path: /a.md' "$base/.mdv/version")" ] || fail 'no time for /a.md'
+[ -n "$(curl -s "$base/-/stamp/a.md")" ] || fail 'no time for a.md'
+expect 403 'a path out of the root' "$base/-/file/../../etc/passwd"
+expect 403 'an encoded path out of the root' "$base/-/file/%2e%2e/out/secret.md"
+expect 403 'a hidden file' "$base/-/file/.env"
 
-# The assets are a fixed set.
-expect 200 'a font' "$base/.mdv/fonts/KaTeX_Main-Regular.woff2"
-expect 404 'a path in a font name' "$base/.mdv/fonts/../../fonts/a.woff2"
-expect 404 'a path out of the assets' "$base/.mdv/../../../etc/passwd"
-for a in settings.js app.js panel.js figures.js highlight.js mermaid.js katex.js katex.css style.css themes.css fonts.css panel.css \
-  $(sed -n 's|.*url(/.mdv/\([^)]*\)).*|\1|p' assets/fonts.css); do
-  expect 200 "$a" "$base/.mdv/$a"
+# The page is the files of dist/ and nothing beside them.
+for a in $(sed -n 's/^const FILES = \[\(.*\)\];/\1/p' dist/sw.js | tr -d '"' | tr ',' ' '); do
+  expect 200 "$a" "$base/${a#./}"
 done
+expect 404 'a path out of the page' "$base/../../../etc/passwd"
+expect 404 'a path out of the page, encoded' "$base/%2e%2e/%2e%2e/etc/passwd"
+expect 404 'a file of mdv that is not there' "$base/nothing.js"
 
 # The settings take a JSON object from mdv's own page and nothing else.
 saved="$dir/home/.config/mdv/settings.json"
-post() { expect "$1" "$2" -X POST --data-binary "$3" "$base/.mdv/settings" -H "${4:-X-Mdv: settings}"; }
+post() { expect "$1" "$2" -X POST --data-binary "$3" "$base/-/settings" -H "${4:-X-Mdv: settings}"; }
 post 403 'a post without the header' '{}' 'X-Other: 1'
-expect 403 'a get without the header' "$base/.mdv/settings"
-expect 200 'the settings before any' -H 'X-Mdv: settings' "$base/.mdv/settings"
+expect 403 'a get without the header' "$base/-/settings"
+expect 200 'the settings before any' -H 'X-Mdv: settings' "$base/-/settings"
 [ "$(cat "$dir/body")" = '{}' ] || fail 'settings from nowhere'
 expect 403 'another host name' -H 'Host: evil.example' "$base/"
 post 400 'broken JSON' '{'
@@ -61,8 +63,8 @@ post 400 'too large a body' "@$dir/big"
 [ ! -e "$saved" ] || fail 'a refused post was saved'
 post 200 'the settings' '{"css":"\"><script>x</script>"}'
 [ "$(cat "$saved")" = '{"css":"\"><script>x</script>"}' ] || fail 'the settings were not saved as sent'
-! curl -s -X OPTIONS -D - -o /dev/null -H 'Origin: https://evil.example' "$base/.mdv/settings" | grep -qi '^access-control-allow' || fail 'another site is allowed in'
-curl -s -H 'X-Mdv: settings' "$base/.mdv/settings" | cmp -s - "$saved" || fail 'the settings do not come back as saved'
-expect 200 'a page with settings' "$base/a.md"
+! curl -s -X OPTIONS -D - -o /dev/null -H 'Origin: https://evil.example' "$base/-/settings" | grep -qi '^access-control-allow' || fail 'another site is allowed in'
+curl -s -H 'X-Mdv: settings' "$base/-/settings" | cmp -s - "$saved" || fail 'the settings do not come back as saved'
+expect 200 'a page with settings' "$base/?at=a.md"
 ! grep -q '<script>x' "$dir/body" || fail 'the settings broke out of their attribute'
 echo 'server: ok'

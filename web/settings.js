@@ -1,5 +1,6 @@
 // The reader's settings: read and applied here before the page is drawn,
-// changed by panel.js. The server keeps the JSON as it gets it.
+// changed by panel.js. The mdv command keeps them in a file and writes them into
+// the page it serves; anywhere else this browser keeps them.
 "use strict";
 
 const mdv = (() => {
@@ -78,7 +79,16 @@ const mdv = (() => {
     return { ...known, own: known.own.filter(isOwn), font: known.font || DEFAULTS.font, codeFont: known.codeFont || DEFAULTS.codeFont };
   };
 
-  let settings = read(root.dataset.settings);
+  const KEY = "mdv.settings";
+  const served = root.dataset.settings !== undefined;
+  const saved = () => {
+    try {
+      return localStorage.getItem(KEY) ?? "{}";
+    } catch {
+      return "{}";
+    }
+  };
+  let settings = read(served ? root.dataset.settings : saved());
 
   const schemeOf = (own) => (luminance(colorsOf(own).bg) > 0.18 ? "light" : "dark");
   const themes = () => [...THEMES, ...settings.own.map((t) => ({ ...t, scheme: schemeOf(t) }))];
@@ -100,17 +110,22 @@ const mdv = (() => {
     ? ["calt", "liga", ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `ss0${n}`)].map((f) => `"${f}"`).join(", ") : "normal");
   const family = (name) => (name === "ui-monospace" ? name : `"${name.replace(/["\\]/g, "")}"`);
 
+  // <picture> follows the chosen theme, not only the system.
+  const followPictures = (within) => {
+    for (const source of within.querySelectorAll("picture source")) {
+      source.dataset.media ??= source.media;
+      const asked = /prefers-color-scheme:\s*(dark|light)/.exec(source.dataset.media)?.[1];
+      if (asked) source.media = asked === shown().scheme ? "all" : "not all";
+    }
+  };
+
   const applyTheme = () => {
     const theme = shown();
     const own = theme.base ? colorsOf(theme) : {};
     Object.assign(root.dataset, { theme: theme.base ?? theme.id, scheme: theme.scheme });
     for (const c of COLORS) root.style.setProperty(`--${c}`, own[c] ?? "");
-    // <picture> follows the chosen theme, not only the system.
-    for (const source of document.querySelectorAll("picture source")) {
-      source.dataset.media ??= source.media;
-      const asked = /prefers-color-scheme:\s*(dark|light)/.exec(source.dataset.media)?.[1];
-      if (asked) source.media = asked === theme.scheme ? "all" : "not all";
-    }
+    followPictures(document);
+    document.querySelector("meta[name=theme-color]").content = colorsOf(theme).bg;
     document.dispatchEvent(new CustomEvent("mdv:theme", { detail: { preview: previewed !== null } }));
   };
 
@@ -151,18 +166,20 @@ const mdv = (() => {
     if (time > 0) setTimeout(() => { if (note.textContent === text) note.textContent = ""; }, time);
   };
 
-  const call = (options) => fetch("/.mdv/settings", { ...options, headers: { "X-Mdv": "settings" } });
+  const call = (options) => fetch("-/settings", { ...options, headers: { "X-Mdv": "settings" } });
 
   let waiting = null;
   const send = async () => {
     clearTimeout(waiting);
     waiting = null;
+    const text = JSON.stringify(settings, null, 2);
     try {
+      if (!served) return localStorage.setItem(KEY, text);
       // keepalive: a change right before the page is left still arrives.
-      const response = await call({ method: "POST", keepalive: true, body: JSON.stringify(settings, null, 2) });
+      const response = await call({ method: "POST", keepalive: true, body: text });
       if (!response.ok) say("設定を保存できませんでした");
     } catch {
-      say("設定を保存できませんでした（mdv が止まっています）");
+      say(served ? "設定を保存できませんでした（mdv が止まっています）" : "このブラウザでは設定を保存できません");
     }
   };
 
@@ -206,7 +223,7 @@ const mdv = (() => {
   addEventListener("focus", async () => {
     if (waiting !== null) return;
     try {
-      const next = read(await (await call({})).text());
+      const next = read(served ? await (await call({})).text() : saved());
       if (waiting === null && JSON.stringify(next) !== JSON.stringify(settings)) replace(next);
     } catch {
       // mdv has stopped; the watch in app.js says so.
@@ -216,13 +233,11 @@ const mdv = (() => {
   addEventListener("beforeprint", () => preview(THEMES[0]));
   addEventListener("afterprint", () => preview(null));
   document.addEventListener("DOMContentLoaded", () => {
-    // <picture> elements exist only now.
-    applyTheme();
     requestAnimationFrame(() => { root.dataset.ready = ""; });
   });
 
   return {
     DEFAULTS, COLORS, WIDTH_MAX, get settings() { return settings; }, get canUndo() { return past.length > 0; },
-    themes, schemeOf, current, shown, systemScheme, colorsOf, contrast, mix, family, features, keepPlace, say, change, undo, preview,
+    themes, schemeOf, current, shown, systemScheme, colorsOf, contrast, mix, family, features, keepPlace, followPictures, served, say, change, undo, preview,
   };
 })();

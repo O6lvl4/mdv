@@ -1,7 +1,32 @@
 # mdv
 
-A Markdown viewer written in [Almide](https://github.com/almide/almide). It serves a file on
-`127.0.0.1`, opens the browser, and reloads the page when the file is saved.
+A Markdown viewer that is one web page: **https://o6lvl4.github.io/mdv/**
+
+There is nothing to install and no server behind it. The parser is written in
+[Almide](https://github.com/almide/almide) and runs in the browser as 200 KB of WebAssembly, so a
+document never leaves the machine. The interface is in Japanese.
+
+## Opening a document
+
+Drop a file or a folder on the page, choose one, or paste text.
+
+| | Chrome, Edge | Safari, Firefox |
+| --- | --- | --- |
+| A file, a folder, pasted text | yes | yes |
+| Links and images between the files of a folder | yes | yes |
+| The page follows a save | yes | no: open the file again |
+| What was opened before, in a list | yes | no |
+| Installed as an app: its own window, and `.md` opens by double click | yes | no |
+| Without a network, after the first visit | yes | yes |
+
+A file that is opened alone cannot show the images beside it: a browser gives a page only what the
+reader has chosen. Open its folder once, and later its files open inside it.
+
+Any web server can serve `dist/` (`make build`) in place of the address above.
+
+## The command
+
+`mdv` puts the same page in front of the files of a repository, without choosing them first.
 
 ```bash
 mdv README.md            # open a file
@@ -10,17 +35,13 @@ mdv README.md --no-open  # serve without opening the browser
 mdv README.md --html     # print the rendered body and exit
 ```
 
-Ctrl-C ends it. The interface is in Japanese.
-
-## Install
-
-Requires Almide 0.71 or later and macOS (it opens the browser with `open`).
+Ctrl-C ends it. It needs Almide 0.71 or later, on macOS or Linux:
 
 ```bash
 make install   # ~/.local/bin/mdv and ~/.local/share/mdv
 ```
 
-`MDV_ASSETS` names another directory for the CSS and JavaScript.
+`MDV_WEB` names another directory for the page.
 
 ## What it renders
 
@@ -32,7 +53,7 @@ make install   # ~/.local/bin/mdv and ~/.local/share/mdv
 | Code | colors for 70 languages plus HCL and Almide, and a copy button |
 | Math | `$…$`, `$$…$$`, `` $`…`$ `` and ```` ```math ````, by KaTeX |
 | Figures | ```` ```mermaid ````, ```` ```geojson ````, ```` ```topojson ```` (shapes without a map behind them), ```` ```stl ```` (drag to turn) |
-| HTML | the tags and attributes a README uses (`src/tag.almd`); any other tag is shown as text |
+| HTML | the tags and attributes a README uses (`core/src/tag.almd`); any other tag is shown as text |
 
 It departs from CommonMark and GitHub in a few places, most of them for Japanese text:
 
@@ -48,7 +69,7 @@ Not there: `@name`, `#123` and commit links, which GitHub does not make in files
 ## The gear
 
 The gear at the top right (or the `,` key) opens the settings beside the document, so the document
-itself is the preview. They are kept in `~/.config/mdv/settings.json` and apply to every document.
+itself is the preview. They apply to every document.
 
 | Setting | What |
 | --- | --- |
@@ -63,33 +84,39 @@ itself is the preview. They are kept in `~/.config/mdv/settings.json` and apply 
 Every change can be taken back with the arrow at the top of the panel. The sun or moon next to the gear
 switches between light and dark.
 
-## What a page can reach
+## What a document can do
+
+- It cannot run a script: text is escaped, the HTML it may use is a fixed list, URLs are limited to
+  http, https, mailto and relative ones, and the Content-Security-Policy allows only mdv's own code.
+- It cannot send anything: the policy allows requests only to the place mdv itself came from, and a
+  relative address in a document is never asked there.
+- An image at an `https:` address is fetched from its place, which tells that place it was read.
+- The parser has no permission to read, write or connect; the compiler checks that (`core/almide.toml`).
+
+Settings, and which files were opened, are kept in the browser. The command keeps the settings in
+`~/.config/mdv/settings.json`, and gives its page the following:
 
 - The root is the repository the file belongs to, or its directory outside one. A URL cannot leave
   it through `..`, and a symbolic link is not followed, even one that stays inside.
 - A hidden file or directory is closed, except for the Markdown and images in it.
 - The server listens on `127.0.0.1` and answers only to that name and `localhost`.
-- A document cannot run a script: text is escaped, URLs are limited to http, https, mailto and
-  relative ones, and the Content-Security-Policy allows only mdv's own JavaScript.
-- The settings are the only thing a page can write, and only mdv's own page can send them.
-- An image at an `https:` address is fetched from there. Nothing else leaves the machine.
 
 ## Layout
 
-| File | Holds |
+| Where | Holds |
 | --- | --- |
-| `src/ast.almd` | the parsed document and its link and footnote definitions |
-| `src/block.almd` | lines into blocks |
-| `src/inline.almd`, `src/link.almd`, `src/entity.almd`, `src/chars.almd` | the text inside a block |
-| `src/tag.almd` | the HTML a document may use |
-| `src/emoji.almd` | generated by `tools/emoji.mjs` |
-| `src/render.almd`, `src/page.almd` | HTML |
-| `src/place.almd` | paths, URLs and what may be opened |
-| `src/server.almd`, `src/main.almd` | requests and the command line |
-| `assets/themes.css`, `assets/fonts.css` | the colors of the themes and of code; the fonts |
-| `assets/settings.js`, `assets/panel.js`, `assets/panel.css` | the settings: applying them, and the panel |
-| `assets/app.js`, `assets/figures.js`, `assets/style.css` | the page |
-| `assets/vendor/` | Mermaid 12.4.1, KaTeX 0.16.47 (MIT), highlight.js 11.12.0 (BSD-3-Clause), the fonts (SIL OFL 1.1), and their licenses |
+| `core/` | Markdown to HTML: blocks, inline text, the HTML a document may use |
+| `web/` | the page |
+| `web/sources.js` | where files come from: a folder, a file, a drop, the command |
+| `web/app.js`, `web/document.js`, `web/figures.js` | moving between documents, and finishing one |
+| `web/settings.js`, `web/panel.js`, `web/themes.css`, `web/fonts.css` | the settings, the panel, the themes, the fonts |
+| `web/vendor/` | Mermaid 12.4.1, KaTeX 0.16.47 (MIT), highlight.js 11.12.0 (BSD-3-Clause), the fonts (SIL OFL 1.1), and their licenses |
+| `src/` | the command |
+| `tools/` | `pack.sh` builds `dist/`, `publish.sh` puts it on the `gh-pages` branch, `emoji.mjs` writes the emoji table, `contrast.mjs` checks that every color of every theme can be read |
 
-`make test` runs the type check, the tests, and `spec/server.sh` against a running server.
-`node tools/contrast.mjs` checks that every color of every theme can be read.
+`make test` runs the type checks, the tests, and `spec/server.sh` against a running command.
+`spec/browser/` has the page read real files in Chrome, Firefox and WebKit:
+
+```bash
+cd spec/browser && npm install && npx playwright-core install firefox webkit && node browser.mjs
+```

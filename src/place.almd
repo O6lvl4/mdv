@@ -16,8 +16,8 @@ effect fn root_of(file: String) -> String = {
   if at == "/" then home else at
 }
 
-/// The URL path of a path relative to the root: each component percent-encoded.
-fn to_url(relative: String) -> String = "/" + (string.split(relative, "/") |> list.filter((c) => c != "" and c != ".") |> list.map(url.encode_component) |> list.join("/"))
+/// A path relative to the root as the page's address has it: each component percent-encoded.
+fn to_url(relative: String) -> String = (string.split(relative, "/") |> list.filter((c) => c != "" and c != ".") |> list.map(url.encode_component) |> list.join("/"))
 
 /// The path under the root a URL path names, "" for the root itself.
 fn from_url(target: String) -> String! = {

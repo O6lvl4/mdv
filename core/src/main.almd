@@ -1,0 +1,6 @@
+// The core as WebAssembly: `to_html` is what the page in web/ calls.
+import self.body
+
+fn to_html(text: String) -> String = body.of_text(text)
+
+effect fn main() -> Unit = ()

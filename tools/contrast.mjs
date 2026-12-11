@@ -2,7 +2,7 @@
 //   node tools/contrast.mjs
 import { readFileSync } from "node:fs";
 
-const css = readFileSync(new URL("../assets/themes.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("../web/themes.css", import.meta.url), "utf8");
 const luminance = (hex) => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;

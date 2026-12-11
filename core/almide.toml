@@ -1,0 +1,7 @@
+[package]
+name = "mdvcore"
+version = "0.4.0"
+description = "Markdown to HTML the way GitHub reads it, with Japanese in mind. No input or output: text in, text out."
+
+[permissions]
+allow = []

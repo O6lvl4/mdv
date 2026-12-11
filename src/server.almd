@@ -1,20 +1,13 @@
-// server — one request to one response. It holds no state: the root is found
-// again from the command line, so every worker answers the same way.
+// server — the files under the root, for the page in web/. It holds no state:
+// the root is found again from the command line, so every worker answers the
+// same way. The page asks under /-/ and everything else is the page itself.
 import env
 import fs
+import html
 import http
 import json
 import path
-import self.ast.{Fence}
-import self.block
-import self.chars
-import self.page
 import self.place
-import self.render
-
-// No inline script runs, whatever a document contains. Mermaid writes inline
-// styles, so those are allowed.
-let POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 /// The absolute path of the file or directory named on the command line.
 effect fn opened() -> String = {
@@ -26,12 +19,14 @@ effect fn opened() -> String = {
 
 effect fn handle(req: HttpRequest) -> HttpResponse = {
   let target = http.path(req)
+  let asked = (kind: String) => string.strip_prefix(target, "/-/${kind}/")
   if not is_local(http.header(req, "host") ?? "") then http.response(403, "このホスト名では開けません")
-  else match string.strip_prefix(target, "/.mdv/") {
-    some("settings") => answer_settings(req)!,
-    some("version") => version(http.header(req, "x-mdv-path") ?? "/")!,
-    some(name) => asset(name)!,
-    none => show(target)!,
+  else if target == "/-/settings" then answer_settings(req)!
+  else match (asked("file"), asked("list"), asked("stamp")) {
+    (some(p), _, _) => under_root(p, file)!,
+    (_, some(p), _) => under_root(p, listing)!,
+    (_, _, some(p)) => under_root(p, stamp)!,
+    _ => app(target)!,
   }
 }
 
@@ -41,46 +36,115 @@ fn is_local(host: String) -> Bool = {
   name == "127.0.0.1" or name == "localhost"
 }
 
-effect fn asset_dir() -> String = env.get("MDV_ASSETS") ?? path.join(
+// ── The page ──
+effect fn app_dir() -> String = env.get("MDV_WEB") ?? path.join(
   env.get("HOME") ?? "/",
   ".local/share/mdv",
 )
 
-let SCRIPTS = ["app.js", "settings.js", "panel.js", "figures.js"]
-
-let STYLES = ["style.css", "themes.css", "fonts.css", "panel.css"]
-
-let VENDORED = ["highlight", "mermaid", "katex"]
-
-// What the page asks for by name: mdv's own files, the libraries, the fonts.
-local effect fn asset(name: String) -> HttpResponse = {
-  let stem = path.stem(name)
-  let font = string.strip_prefix(name, "fonts/") ?? ""
-  let plain = list.all(
-    string.to_list(font),
-    (c) => chars.is_ascii_alnum(c) or c == "-" or c == "_" or c == ".",
-  )
-  if list.contains(SCRIPTS, name) then script(name)!
-  else if string.ends_with(name, ".js") and list.contains(VENDORED, stem) then script("vendor/${stem}.min.js")!
-  else if list.contains(STYLES, name) then css(name)!
-  else if name == "katex.css" then css("vendor/katex.min.css")!
-  else if plain and string.ends_with(font, ".woff2") then http.with_headers(
-    200,
-    http.typed("font/woff2", fs.read_bytes(path.join(asset_dir()!, "vendor/" + name))!),
-    [("Cache-Control", "max-age=86400")],
-  )
-  else http.response(404, "ありません")
+/// The built web/ of this machine. Read through its handle: nothing outside it has a name here.
+local effect fn app(target: String) -> HttpResponse = {
+  let name = string.strip_prefix(list.first(string.split(target, "?")) ?? "", "/") ?? ""
+  if name == "" then index()!
+  else match fs.root_read_bytes(fs.open_root(app_dir()!)!, name) {
+    ok(body) => match extension(name) {
+      "js" => http.response(200, http.typed("text/javascript", body)),
+      "css" => http.response(200, http.typed("text/css", body)),
+      "wasm" => http.response(200, http.typed("application/wasm", body)),
+      "woff2" => http.response(200, http.typed("font/woff2", body)),
+      "md" => http.response(200, http.typed("text/markdown", body)),
+      "png" => http.response(200, http.typed("image/png", body)),
+      "svg" => http.response(200, http.typed("image/svg+xml", body)),
+      "webmanifest" => http.response(200, http.typed("application/manifest+json", body)),
+      _ => http.response(404, "ありません"),
+    },
+    err(_) => http.response(404, "ありません"),
+  }
 }
 
-local effect fn script(file: String) -> HttpResponse = http.response(
-  200,
-  http.typed("text/javascript", fs.read_bytes(path.join(asset_dir()!, file))!),
+local fn extension(name: String) -> String = string.to_lower(path.extension(name) ?? "") |> string.replace(
+  ".",
+  "",
 )
 
-local effect fn css(file: String) -> HttpResponse = http.response(
-  200,
-  http.typed("text/css", fs.read_bytes(path.join(asset_dir()!, file))!),
-)
+// The settings are in the page itself, so that it is never drawn without them.
+local effect fn index() -> HttpResponse = {
+  let text = fs.root_read_text(fs.open_root(app_dir()!)!, "index.html")!
+  let (before, after) = string.split_once(text, "<html ") ?? (text, "")
+  http.with_headers(
+    200,
+    html.raw(list.join(
+      [
+        before,
+        "<html ",
+        html.to_string(html.attr("data-settings", settings()!)),
+        " ",
+        after
+      ],
+      "",
+    )),
+    [("Content-Security-Policy", "frame-ancestors 'none'"), ("Cache-Control", "no-store")],
+  )
+}
+
+// ── The files ──
+local effect fn under_root(target: String, answer: effect (String, String) -> HttpResponse) -> HttpResponse = match place.from_url(target) {
+  ok(relative) => match answer(place.root_of(opened()!)!, relative) {
+    ok(response) => response,
+    err(_) => http.response(404, "${relative} を読めません"),
+  },
+  err(e) => http.response(403, e),
+}
+
+// Read through the root's handle, so a symbolic link cannot lead outside it.
+local effect fn file(root: String, relative: String) -> HttpResponse = {
+  let held = fs.open_root(root)!
+  match extension(relative) {
+    "png" => http.response(200, http.typed("image/png", fs.root_read_bytes(held, relative)!)),
+    "jpg" => http.response(200, http.typed("image/jpeg", fs.root_read_bytes(held, relative)!)),
+    "jpeg" => http.response(200, http.typed("image/jpeg", fs.root_read_bytes(held, relative)!)),
+    "gif" => http.response(200, http.typed("image/gif", fs.root_read_bytes(held, relative)!)),
+    "webp" => http.response(200, http.typed("image/webp", fs.root_read_bytes(held, relative)!)),
+    "svg" => http.with_headers(
+      200,
+      http.typed("image/svg+xml", fs.root_read_bytes(held, relative)!),
+      [
+        ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+      ],
+    ),
+    _ => http.response(200, fs.root_read_text(held, relative)!),
+  }
+}
+
+local effect fn listing(root: String, relative: String) -> HttpResponse = {
+  let full = path.join(root, relative)
+  guard fs.is_dir(full)! else err("not a directory")
+  let names = fs.root_list_dir(fs.open_root(root)!, within(relative))! |> list.filter((n) => not string.starts_with(n, ".")) |> list.sort
+  var dirs: List[String] = []
+  var files: List[String] = []
+  // A symbolic link is never followed, so it is not listed either.
+  for n in names {
+    if fs.is_symlink(path.join(full, n))! then ()
+    else if fs.is_dir(path.join(full, n))! then list.push(dirs, n)
+    else if place.is_markdown(n) then list.push(files, n)
+    else ()
+  }
+  let texts = (xs: List[String]) => value.array(list.map(xs, value.string))
+  http.json(200, json.stringify(value.object([("dirs", texts(dirs)), ("files", texts(files))])))
+}
+
+local fn within(relative: String) -> String = if relative == "" then "." else relative
+
+// The time a path last changed, "" when there is no such path. Asked through
+// the root's handle first: fs.stat alone follows a link outside.
+local effect fn stamp(root: String, relative: String) -> HttpResponse = {
+  let there = fs.root_exists(fs.open_root(root)!, within(relative)) ?? false
+  let time = if there then match fs.stat(path.join(root, relative)) {
+    ok(s) => int.to_string(s.modified_ns),
+    err(_) => "",
+  } else ""
+  http.response(200, time)
+}
 
 // ── The reader's settings ──
 let SETTINGS_LIMIT = 65536
@@ -110,90 +174,5 @@ local effect fn save_settings(text: String) -> HttpResponse = {
     fs.mkdir_p(settings_dir()!)!
     fs.write_text(path.join(settings_dir()!, "settings.json"), text)!
     http.response(200, "保存しました")
-  }
-}
-
-// The time a path under the root last changed, "" when there is no such path.
-// Asked through the root's handle first: fs.stat alone follows a link outside.
-local effect fn stamp(root: String, relative: String) -> String = {
-  let held = fs.open_root(root)!
-  match fs.root_exists(held, within(relative)) {
-    ok(true) => match fs.stat(path.join(root, relative)) {
-      ok(s) => int.to_string(s.modified_ns),
-      err(_) => "",
-    },
-    _ => "",
-  }
-}
-
-local fn within(relative: String) -> String = if relative == "" then "." else relative
-
-local effect fn version(target: String) -> HttpResponse = match place.from_url(target) {
-  ok(relative) => http.response(200, stamp(place.root_of(opened()!)!, relative)!),
-  err(e) => http.response(404, e),
-}
-
-local fn with_policy(status: Int, body: SafeHtml) -> HttpResponse = http.with_headers(
-  status,
-  body,
-  [("Content-Security-Policy", POLICY), ("Referrer-Policy", "no-referrer"), ("Cache-Control", "no-store")],
-)
-
-effect fn show(target: String) -> HttpResponse = match place.from_url(target) {
-  err(e) => with_policy(403, page.of_message("", settings()!, e)),
-  ok(relative) => {
-    let root = place.root_of(opened()!)!
-    let answer = if fs.is_dir(path.join(root, relative))! then directory(root, relative) else file(
-      root,
-      relative,
-    )
-    match answer {
-      ok(resp) => resp,
-      err(_) => with_policy(404, page.of_message(relative, settings()!, "${relative} を読めません")),
-    }
-  },
-}
-
-local effect fn directory(root: String, relative: String) -> HttpResponse = {
-  let full = path.join(root, relative)
-  let names = fs.root_list_dir(fs.open_root(root)!, within(relative))! |> list.filter((n) => not string.starts_with(n, ".")) |> list.sort
-  var dirs: List[String] = []
-  var files: List[String] = []
-  // A symbolic link is never followed, so it is not listed either.
-  for n in names {
-    if fs.is_symlink(path.join(full, n))! then ()
-    else if fs.is_dir(path.join(full, n))! then list.push(dirs, n)
-    else if place.is_markdown(n) then list.push(files, n)
-    else ()
-  }
-  with_policy(200, page.of_directory(relative, stamp(root, relative)!, settings()!, dirs, files))
-}
-
-// Read through the root's handle, so a symbolic link cannot lead outside it.
-local effect fn file(root: String, relative: String) -> HttpResponse = {
-  let held = fs.open_root(root)!
-  let ext = string.to_lower(path.extension(relative) ?? "") |> string.replace(".", "")
-  match ext {
-    "png" => http.response(200, http.typed("image/png", fs.root_read_bytes(held, relative)!)),
-    "jpg" => http.response(200, http.typed("image/jpeg", fs.root_read_bytes(held, relative)!)),
-    "jpeg" => http.response(200, http.typed("image/jpeg", fs.root_read_bytes(held, relative)!)),
-    "gif" => http.response(200, http.typed("image/gif", fs.root_read_bytes(held, relative)!)),
-    "webp" => http.response(200, http.typed("image/webp", fs.root_read_bytes(held, relative)!)),
-    "svg" => http.with_headers(
-      200,
-      http.typed("image/svg+xml", fs.root_read_bytes(held, relative)!),
-      [
-        ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
-      ],
-    ),
-    _ => {
-      let text = fs.root_read_text(held, relative)!
-      let blocks = if place.is_markdown(relative) then block.parse(text)
-      else [Fence(ext, text)]
-      with_policy(
-        200,
-        page.of_document(relative, stamp(root, relative)!, settings()!, render.document(blocks)),
-      )
-    },
   }
 }
