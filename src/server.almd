@@ -61,13 +61,23 @@ local effect fn asset(name: String) -> HttpResponse = {
   }
 }
 
-local effect fn stamp(file: String) -> String = match fs.stat(file) {
-  ok(s) => int.to_string(s.modified_ns),
-  err(_) => "",
+// The time a path under the root last changed, "" when there is no such path.
+// Asked through the root's handle first: fs.stat alone follows a link outside.
+local effect fn stamp(root: String, relative: String) -> String = {
+  let held = fs.open_root(root)!
+  match fs.root_exists(held, within(relative)) {
+    ok(true) => match fs.stat(path.join(root, relative)) {
+      ok(s) => int.to_string(s.modified_ns),
+      err(_) => "",
+    },
+    _ => "",
+  }
 }
 
+local fn within(relative: String) -> String = if relative == "" then "." else relative
+
 local effect fn version(target: String) -> HttpResponse = match place.from_url(target) {
-  ok(relative) => http.response(200, stamp(path.join(place.root_of(opened()!)!, relative))!),
+  ok(relative) => http.response(200, stamp(place.root_of(opened()!)!, relative)!),
   err(e) => http.response(404, e),
 }
 
@@ -81,25 +91,30 @@ effect fn show(target: String) -> HttpResponse = match place.from_url(target) {
   err(e) => with_policy(403, page.of_message("", e)),
   ok(relative) => {
     let root = place.root_of(opened()!)!
-    let full = path.join(root, relative)
-    if fs.is_dir(full)! then directory(full, relative)!
-    else match file(root, relative) {
+    let answer = if fs.is_dir(path.join(root, relative))! then directory(root, relative) else file(
+      root,
+      relative,
+    )
+    match answer {
       ok(resp) => resp,
       err(_) => with_policy(404, page.of_message(relative, "${relative} を読めません")),
     }
   },
 }
 
-local effect fn directory(full: String, relative: String) -> HttpResponse = {
-  let names = fs.list_dir(full)! |> list.filter((n) => not string.starts_with(n, ".")) |> list.sort
+local effect fn directory(root: String, relative: String) -> HttpResponse = {
+  let full = path.join(root, relative)
+  let names = fs.root_list_dir(fs.open_root(root)!, within(relative))! |> list.filter((n) => not string.starts_with(n, ".")) |> list.sort
   var dirs: List[String] = []
   var files: List[String] = []
+  // A symbolic link is never followed, so it is not listed either.
   for n in names {
-    if fs.is_dir(path.join(full, n))! then list.push(dirs, n)
+    if fs.is_symlink(path.join(full, n))! then ()
+    else if fs.is_dir(path.join(full, n))! then list.push(dirs, n)
     else if place.is_markdown(n) then list.push(files, n)
     else ()
   }
-  with_policy(200, page.of_directory(relative, stamp(full)!, dirs, files))
+  with_policy(200, page.of_directory(relative, stamp(root, relative)!, dirs, files))
 }
 
 // Read through the root's handle, so a symbolic link cannot lead outside it.
@@ -125,7 +140,7 @@ local effect fn file(root: String, relative: String) -> HttpResponse = {
       else [Fence(ext, text)]
       with_policy(
         200,
-        page.of_document(relative, stamp(path.join(root, relative))!, render.document(blocks)),
+        page.of_document(relative, stamp(root, relative)!, render.document(blocks)),
       )
     },
   }

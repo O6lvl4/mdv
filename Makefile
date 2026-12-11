@@ -7,9 +7,10 @@ build:
 	mkdir -p bin
 	almide build src/main.almd -o bin/mdv
 
-test:
+test: build
 	almide check
 	almide test
+	spec/links.sh bin/mdv
 
 # An install under another PREFIX reads its files with MDV_ASSETS=$(SHARE).
 install: build

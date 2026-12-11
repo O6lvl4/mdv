@@ -41,7 +41,7 @@ attributes (`src/inline.almd`, `TAGS`). Any other tag is shown as text.
 ## What a page can reach
 
 - The root is the repository the file belongs to, or its directory outside one. A URL cannot leave
-  it, through `..` or through a symbolic link.
+  it through `..`, and a symbolic link is not followed, even one that stays inside.
 - A hidden file or directory is closed, except for the Markdown in it.
 - The server listens on `127.0.0.1` and answers only to that name and `localhost`.
 - A document cannot run a script: text is escaped, URLs are limited to http, https, mailto and
