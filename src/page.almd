@@ -1,0 +1,103 @@
+// page — the HTML document around a rendered body.
+import html
+import path
+import self.place
+import self.render
+import self.render.{Document, Section}
+
+type Page = { title: String, at: String, version: String, body: SafeHtml, sections: List[Section] }
+
+fn of_document(at: String, version: String, doc: Document) -> SafeHtml = shell(Page {
+  title: doc.title ?? path.basename(at),
+  at: at,
+  version: version,
+  body: doc.body,
+  sections: doc.sections,
+})
+
+/// A directory: its subdirectories, then its Markdown files.
+fn of_directory(at: String, version: String, dirs: List[String], files: List[String]) -> SafeHtml = {
+  let entry = (name: String, mark: String) => render.cat([html.raw("<li><a "), html.url_attr("href", place.to_url(path.join(at, name))), html.raw(">"), html.escape(name + mark), html.raw("</a></li>")])
+  let listed = list.map(dirs, (d) => entry(d, "/")) + list.map(files, (f) => entry(f, ""))
+  let body = if list.is_empty(listed) then html.raw("<p>Markdown はありません。</p>")
+  else render.cat([html.raw("<ul class=\"files\">"), render.cat(listed), html.raw("</ul>")])
+  let name = if at == "" then "ルート" else path.basename(at)
+  shell(Page {
+    title: name,
+    at: at,
+    version: version,
+    body: render.cat([html.raw("<h1>"), html.escape(name), html.raw("</h1>"), body]),
+    sections: [],
+  })
+}
+
+fn of_message(at: String, message: String) -> SafeHtml = shell(Page {
+  title: message,
+  at: at,
+  version: "",
+  body: render.cat([html.raw("<h1>開けませんでした</h1><p>"), html.escape(message), html.raw("</p>")]),
+  sections: [],
+})
+
+local fn shell(p: Page) -> SafeHtml = render.cat([
+  html.raw(r"""
+    <!doctype html>
+    <html lang="ja">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/.mdv/hl-light.css" media="(prefers-color-scheme: light)">
+    <link rel="stylesheet" href="/.mdv/hl-dark.css" media="(prefers-color-scheme: dark)">
+    <link rel="stylesheet" href="/.mdv/style.css">
+    <script defer src="/.mdv/highlight.js"></script>
+    <script defer src="/.mdv/app.js"></script>
+    """),
+  html.raw("<title>"),
+  html.escape(p.title),
+  html.raw("</title></head><body "),
+  html.attr("data-version", p.version),
+  html.raw("><header>"),
+  crumbs(p.at),
+  html.raw("<span id=\"state\" role=\"status\"></span></header><div class=\"frame\">"),
+  contents(p.sections),
+  html.raw("<main>"),
+  p.body,
+  html.raw("</main></div></body></html>\n")
+])
+
+local fn crumbs(at: String) -> SafeHtml = {
+  let parts = string.split(at, "/") |> list.filter((c) => c != "")
+  let links = list.enumerate(parts) |> list.map(((i, name)) => render.cat([
+    html.raw("<span>/</span><a "),
+    html.url_attr("href", place.to_url(list.take(parts, i + 1) |> list.join("/"))),
+    html.raw(">"),
+    html.escape(name),
+    html.raw("</a>")
+  ]))
+  render.cat([
+    html.raw("<nav class=\"crumbs\"><a href=\"/\">ルート</a>"),
+    render.cat(links),
+    html.raw("</nav>")
+  ])
+}
+
+local fn contents(sections: List[Section]) -> SafeHtml = {
+  let shown = list.filter(sections, (s) => s.level == 2 or s.level == 3)
+  if list.len(shown) < 2 then html.empty()
+  else render.cat([
+    html.raw("<nav class=\"toc\" aria-label=\"目次\">"),
+    render.cat(list.map(
+      shown,
+      (s) => render.cat([
+        html.raw("<a class=\"l${s.level}\" "),
+        html.url_attr("href", "#${s.id}"),
+        html.raw(">"),
+        html.escape(s.title),
+        html.raw("</a>")
+      ]),
+    )),
+    html.raw("</nav>")
+  ])
+}

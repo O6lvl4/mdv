@@ -1,0 +1,16 @@
+[package]
+name = "mdv"
+version = "0.1.0"
+description = "A Markdown viewer: GitHub-style rendering in the browser, reloaded on save. Written in Almide."
+
+# The JavaScript is mdv's own assets/; an SVG is served with a policy that runs no script.
+[trust]
+media = { "self" = ["text/javascript", "image/svg+xml"] }
+
+# A viewer opens the file it is told to, so fs.read is every place. What the
+# browser can ask for is narrower: src/place.almd keeps it under the root.
+[permissions]
+allow = ["FS.read", "FS.write", "Net.listen", "IO.stdout", "Env.read", "Proc"]
+fs = { read = ["*"], write = ["/dev/null"] }
+env = ["MDV_ASSETS", "HOME"]
+proc = ["open"]

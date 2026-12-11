@@ -1,0 +1,41 @@
+// ast — what a Markdown document is after parsing, before it is HTML.
+type Inline =
+  | Text(String)
+  | Code(String)
+  | Strong(List[Inline])
+  | Em(List[Inline])
+  | Strike(List[Inline])
+  | Link(String, List[Inline])
+  | Image(String, String)
+  | Tag(String)
+  | Break
+
+type Align = | Start | Center | End | Unset
+
+type Item = { checked: Bool?, blocks: List[Block] }
+
+type Block =
+  | Heading(Int, List[Inline])
+  | Para(List[Inline])
+  | Fence(String, String)
+  | Quote(List[Block])
+  | Alert(String, List[Block])
+  | Listing { ordered: Bool, start: Int, tight: Bool, items: List[Item] }
+  | Table { aligns: List[Align], head: List[List[Inline]], rows: List[List[List[Inline]]] }
+  | TagLine(List[Inline])
+  | Rule
+
+/// The text a reader sees, without markup: heading slugs and the page title.
+fn plain(nodes: List[Inline]) -> String = nodes |> list.map(plain_one) |> list.join("")
+
+local fn plain_one(node: Inline) -> String = match node {
+  Text(s) => s,
+  Code(s) => s,
+  Strong(xs) => plain(xs),
+  Em(xs) => plain(xs),
+  Strike(xs) => plain(xs),
+  Link(_, xs) => plain(xs),
+  Image(_, alt) => alt,
+  Tag(_) => "",
+  Break => " ",
+}

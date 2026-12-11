@@ -1,0 +1,162 @@
+// render — blocks into HTML.
+//
+// Text reaches the page through html.escape, and a URL through html.url_attr,
+// which keeps http, https, mailto and relative ones. html.raw wraps the tags
+// written in this file and in inline.TAGS, never a string from the document.
+import html
+import self.ast.{Align, Block, Inline, Item, Start, Center, End, Unset, Heading, Para, Fence, Quote, Alert, Listing, Table, TagLine, Rule, Text, Code, Strong, Em, Strike, Link, Image, Tag, Break}
+import self.ast
+import self.chars
+
+type Section = { level: Int, id: String, title: String }
+
+type Document = { title: String?, sections: List[Section], body: SafeHtml }
+
+fn cat(parts: List[SafeHtml]) -> SafeHtml = html.raw(parts |> list.map(html.to_string) |> list.join(""))
+
+local fn wrap(tag: String, inner: SafeHtml) -> SafeHtml = cat([html.raw("<${tag}>"), inner, html.raw("</${tag}>")])
+
+fn document(blocks: List[Block]) -> Document = {
+  var seen: Map[String, Int] = [:]
+  var sections: List[Section] = []
+  var parts: List[SafeHtml] = []
+  for b in blocks {
+    match b {
+      Heading(level, text) => {
+        let title = ast.plain(text)
+        let base = slug(title)
+        let used = map.get(seen, base) ?? 0
+        seen = map.set(seen, base, used + 1)
+        let id = if used == 0 then base else "${base}-${used}"
+        list.push(sections, Section { level: level, id: id, title: title })
+        list.push(parts, heading(level, id, text))
+      },
+      _ => list.push(parts, block(b)),
+    }
+  }
+  Document {
+    title: list.find(sections, (s) => s.level == 1) |> option.map((s) => s.title),
+    sections: sections,
+    body: cat(parts),
+  }
+}
+
+/// The anchor GitHub gives a heading: lowercase, punctuation dropped, spaces as hyphens.
+fn slug(title: String) -> String = string.to_lower(string.trim(title)) |> string.filter((c) => c == " " or c == "-" or chars.is_word(c)) |> string.replace(
+  " ",
+  "-",
+)
+
+local fn heading(level: Int, id: String, text: List[Inline]) -> SafeHtml = cat([
+  html.raw("<h${level} "),
+  html.attr("id", id),
+  html.raw("><a class=\"anchor\" "),
+  html.url_attr("href", "#${id}"),
+  html.raw(" aria-hidden=\"true\" tabindex=\"-1\">#</a>"),
+  inlines(text),
+  html.raw("</h${level}>\n")
+])
+
+local fn block(b: Block) -> SafeHtml = match b {
+  Heading(level, text) => wrap("h${level}", inlines(text)),
+  Para(text) => cat([wrap("p", inlines(text)), html.raw("\n")]),
+  Fence(lang, body) => fence(lang, body),
+  Quote(xs) => wrap("blockquote", cat(list.map(xs, block))),
+  Alert(kind, xs) => alert(kind, xs),
+  Listing { ordered, start, tight, items } => listing(ordered, start, tight, items),
+  Table { aligns, head, rows } => table(aligns, head, rows),
+  TagLine(text) => cat([inlines(text), html.raw("\n")]),
+  Rule => html.raw("<hr>\n"),
+}
+
+local fn fence(lang: String, body: String) -> SafeHtml =
+  if lang == "mermaid" then cat([
+    html.raw("<figure class=\"diagram\"><pre class=\"mermaid\">"),
+    html.escape(body),
+    html.raw("</pre></figure>\n")
+  ])
+  else cat([
+    html.raw("<pre><code "),
+    html.attr("class", if lang == "" then "nohighlight" else "language-${lang}"),
+    html.raw(">"),
+    html.escape(body),
+    html.raw("</code></pre>\n")
+  ])
+
+local fn alert(kind: String, xs: List[Block]) -> SafeHtml = {
+  let title = match kind {
+    "note" => "注記",
+    "tip" => "ヒント",
+    "important" => "重要",
+    "warning" => "警告",
+    _ => "注意",
+  }
+  cat([
+    html.raw("<div "),
+    html.attr("class", "alert ${kind}"),
+    html.raw("><p class=\"alert-title\">${title}</p>"),
+    cat(list.map(xs, block)),
+    html.raw("</div>\n")
+  ])
+}
+
+local fn listing(ordered: Bool, start: Int, tight: Bool, items: List[Item]) -> SafeHtml = {
+  let tag = if ordered then "ol" else "ul"
+  let open = if ordered and start != 1 then "<ol start=\"${start}\">" else "<${tag}>"
+  cat([
+    html.raw(open),
+    cat(list.map(items, (it) => item(it, tight))),
+    html.raw("</${tag}>\n")
+  ])
+}
+
+local fn item(it: Item, tight: Bool) -> SafeHtml = {
+  let body = it.blocks |> list.map((b) => match b {
+    Para(text) => if tight then inlines(text) else block(b),
+    _ => block(b),
+  })
+  let open = match it.checked {
+    none => "<li>",
+    some(true) => "<li class=\"task\"><input type=\"checkbox\" checked disabled> ",
+    some(false) => "<li class=\"task\"><input type=\"checkbox\" disabled> ",
+  }
+  cat([html.raw(open), cat(body), html.raw("</li>")])
+}
+
+local fn table(aligns: List[Align], head: List[List[Inline]], rows: List[List[List[Inline]]]) -> SafeHtml = cat([
+  html.raw("<div class=\"table\"><table><thead>"),
+  row("th", aligns, head),
+  html.raw("</thead><tbody>"),
+  cat(list.map(rows, (r) => row("td", aligns, r))),
+  html.raw("</tbody></table></div>\n")
+])
+
+local fn row(tag: String, aligns: List[Align], cells: List[List[Inline]]) -> SafeHtml = wrap(
+  "tr",
+  cat(list.zip_with(
+    cells,
+    aligns,
+    (text, a) => {
+      let open = match a {
+        Center => "<${tag} class=\"center\">",
+        End => "<${tag} class=\"end\">",
+        _ => "<${tag}>",
+      }
+      cat([html.raw(open), inlines(text), html.raw("</${tag}>")])
+    },
+  )),
+)
+
+fn inlines(nodes: List[Inline]) -> SafeHtml = cat(list.map(nodes, one))
+
+local fn one(node: Inline) -> SafeHtml = match node {
+  Text(s) => html.escape(s),
+  Code(s) => wrap("code", html.escape(s)),
+  Strong(xs) => wrap("strong", inlines(xs)),
+  Em(xs) => wrap("em", inlines(xs)),
+  Strike(xs) => wrap("del", inlines(xs)),
+  Link(href, xs) => cat([html.raw("<a "), html.url_attr("href", href), html.raw(">"), inlines(xs), html.raw("</a>")]),
+  Image(src, alt) => cat([html.raw("<img "), html.url_attr("src", src), html.raw(" "), html.attr("alt", alt), html.raw(" loading=\"lazy\">")]),
+  Tag(t) => html.raw(t),
+  Break => html.raw("<br>"),
+}

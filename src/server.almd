@@ -1,0 +1,132 @@
+// server — one request to one response. It holds no state: the root is found
+// again from the command line, so every worker answers the same way.
+import env
+import fs
+import http
+import path
+import self.ast.{Fence}
+import self.block
+import self.page
+import self.place
+import self.render
+
+// No inline script runs, whatever a document contains. Mermaid writes inline
+// styles, so those are allowed.
+let POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+/// The absolute path of the file or directory named on the command line.
+effect fn opened() -> String = {
+  let named = env.args()! |> list.filter((a) => not string.starts_with(a, "--")) |> list.first
+  let given = named ?? "."
+  path.normalize(if path.is_absolute(given) then given
+  else path.join(env.cwd()!, given))
+}
+
+effect fn handle(req: HttpRequest) -> HttpResponse = {
+  let target = http.path(req)
+  if not is_local(http.header(req, "host") ?? "") then http.response(403, "このホスト名では開けません")
+  else match string.strip_prefix(target, "/.mdv/") {
+    some("version") => version(http.header(req, "x-mdv-path") ?? "/")!,
+    some(name) => asset(name)!,
+    none => show(target)!,
+  }
+}
+
+// A page of another site cannot reach this server under its own name (DNS rebinding).
+fn is_local(host: String) -> Bool = {
+  let name = list.first(string.split(host, ":")) ?? ""
+  name == "127.0.0.1" or name == "localhost"
+}
+
+effect fn asset_dir() -> String = env.get("MDV_ASSETS") ?? path.join(
+  env.get("HOME") ?? "/",
+  ".local/share/mdv",
+)
+
+local effect fn asset(name: String) -> HttpResponse = {
+  let file = match name {
+    "style.css" => "style.css",
+    "app.js" => "app.js",
+    "hl-light.css" => "vendor/hl-light.css",
+    "hl-dark.css" => "vendor/hl-dark.css",
+    "highlight.js" => "vendor/highlight.min.js",
+    "mermaid.js" => "vendor/mermaid.min.js",
+    _ => "",
+  }
+  if file == "" then http.response(404, "ありません")
+  else {
+    let data = fs.read_bytes(path.join(asset_dir()!, file))!
+    if string.ends_with(file, ".css") then http.response(200, http.typed("text/css", data))
+    else http.response(200, http.typed("text/javascript", data))
+  }
+}
+
+local effect fn stamp(file: String) -> String = match fs.stat(file) {
+  ok(s) => int.to_string(s.modified_ns),
+  err(_) => "",
+}
+
+local effect fn version(target: String) -> HttpResponse = match place.from_url(target) {
+  ok(relative) => http.response(200, stamp(path.join(place.root_of(opened()!)!, relative))!),
+  err(e) => http.response(404, e),
+}
+
+local fn with_policy(status: Int, body: SafeHtml) -> HttpResponse = http.with_headers(
+  status,
+  body,
+  [("Content-Security-Policy", POLICY), ("Referrer-Policy", "no-referrer"), ("Cache-Control", "no-store")],
+)
+
+effect fn show(target: String) -> HttpResponse = match place.from_url(target) {
+  err(e) => with_policy(403, page.of_message("", e)),
+  ok(relative) => {
+    let root = place.root_of(opened()!)!
+    let full = path.join(root, relative)
+    if fs.is_dir(full)! then directory(full, relative)!
+    else match file(root, relative) {
+      ok(resp) => resp,
+      err(_) => with_policy(404, page.of_message(relative, "${relative} を読めません")),
+    }
+  },
+}
+
+local effect fn directory(full: String, relative: String) -> HttpResponse = {
+  let names = fs.list_dir(full)! |> list.filter((n) => not string.starts_with(n, ".")) |> list.sort
+  var dirs: List[String] = []
+  var files: List[String] = []
+  for n in names {
+    if fs.is_dir(path.join(full, n))! then list.push(dirs, n)
+    else if place.is_markdown(n) then list.push(files, n)
+    else ()
+  }
+  with_policy(200, page.of_directory(relative, stamp(full)!, dirs, files))
+}
+
+// Read through the root's handle, so a symbolic link cannot lead outside it.
+local effect fn file(root: String, relative: String) -> HttpResponse = {
+  let held = fs.open_root(root)!
+  let ext = string.to_lower(path.extension(relative) ?? "") |> string.replace(".", "")
+  match ext {
+    "png" => http.response(200, http.typed("image/png", fs.root_read_bytes(held, relative)!)),
+    "jpg" => http.response(200, http.typed("image/jpeg", fs.root_read_bytes(held, relative)!)),
+    "jpeg" => http.response(200, http.typed("image/jpeg", fs.root_read_bytes(held, relative)!)),
+    "gif" => http.response(200, http.typed("image/gif", fs.root_read_bytes(held, relative)!)),
+    "webp" => http.response(200, http.typed("image/webp", fs.root_read_bytes(held, relative)!)),
+    "svg" => http.with_headers(
+      200,
+      http.typed("image/svg+xml", fs.root_read_bytes(held, relative)!),
+      [
+        ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+      ],
+    ),
+    _ => {
+      let text = fs.root_read_text(held, relative)!
+      let blocks = if place.is_markdown(relative) then block.parse(text)
+      else [Fence(ext, text)]
+      with_policy(
+        200,
+        page.of_document(relative, stamp(path.join(root, relative))!, render.document(blocks)),
+      )
+    },
+  }
+}

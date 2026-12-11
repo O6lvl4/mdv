@@ -1,0 +1,38 @@
+// chars — the character classes Markdown's rules are written in.
+fn at(cs: List[String], i: Int) -> String = list.get(cs, i) ?? ""
+
+fn is_blank(c: String) -> Bool = c == "" or c == " " or c == "\t" or c == "\n" or c == "　"
+
+fn is_ascii_punct(c: String) -> Bool = {
+  let n = string.to_codepoint(c) ?? 0
+  (n >= 33 and n <= 47) or (n >= 58 and n <= 64) or (n >= 91 and n <= 96) or (n >= 123 and n <= 126)
+}
+
+// Punctuation and symbols outside ASCII: the blocks GitHub drops from a heading's anchor.
+local fn is_wide_punct(n: Int) -> Bool = (n >= 0x00A1 and n <= 0x00BF and n != 0x00AA and n != 0x00B5 and n != 0x00BA) or n == 0x00D7 or n == 0x00F7 or (n >= 0x2000 and n <= 0x206F) or (n >= 0x2190 and n <= 0x2BFF) or (n >= 0x3000 and n <= 0x3004) or (n >= 0x3008 and n <= 0x3020) or n == 0x3030 or n == 0x30FB or (n >= 0xFF01 and n <= 0xFF0F) or (n >= 0xFF1A and n <= 0xFF20) or (n >= 0xFF3B and n <= 0xFF40) or (n >= 0xFF5B and n <= 0xFF65) or n >= 0x1F000 and n <= 0x1FAFF
+
+/// A letter, a digit or `_`, in any script.
+fn is_word(c: String) -> Bool = match string.to_codepoint(c) {
+  none => false,
+  some(n) => if n < 128 then string.is_alphanumeric(c) or c == "_" else not is_wide_punct(n),
+}
+
+/// A character of a script written without spaces (kana, kanji, full-width
+/// forms): a line break between two of these is not a word boundary.
+fn is_spaceless(c: String) -> Bool = {
+  let n = string.to_codepoint(c) ?? 0
+  (n >= 0x2E80 and n <= 0x9FFF) or (n >= 0xF900 and n <= 0xFAFF) or (n >= 0xFF00 and n <= 0xFFEF) or (n >= 0x20000 and n <= 0x3FFFF)
+}
+
+/// How many times c repeats from i.
+fn run_len(cs: List[String], i: Int, to: Int, c: String) -> Int = {
+  var n = 0
+  while i + n < to and at(cs, i + n) == c {
+    n = n + 1
+  }
+  n
+}
+
+fn slice(cs: List[String], from: Int, to: Int) -> String = list.slice(cs, from, to) |> list.join("")
+
+fn all_are(s: String, c: String) -> Bool = list.all(string.to_list(s), (x) => x == c)

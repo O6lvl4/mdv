@@ -1,0 +1,115 @@
+import html
+
+import self.block
+import self.render
+import self.place
+import self.server
+
+fn to_html(text: String) -> String = html.to_string(render.document(block.parse(text)).body) |> string.trim
+
+fn has(text: String, part: String) -> Bool = string.contains(to_html(text), part)
+
+test "a heading gets the anchor GitHub gives it" {
+  assert_eq(render.slug("3.3 予約している名前空間"), "33-予約している名前空間")
+  assert_eq(render.slug("使い方（CLI）と `--open`"), "使い方cliと---open")
+  assert(has("## 同じ\n## 同じ", "id=\"同じ-1\""))
+}
+
+test "emphasis closes after Japanese punctuation" {
+  assert_eq(to_html("**「強調」**は"), "<p><strong>「強調」</strong>は</p>")
+  assert_eq(to_html("**判断ルール: `main` へ。**次"), "<p><strong>判断ルール: <code>main</code> へ。</strong>次</p>")
+}
+
+test "nested and unclosed emphasis" {
+  assert_eq(to_html("**a *b* c**"), "<p><strong>a <em>b</em> c</strong></p>")
+  assert_eq(to_html("***a***"), "<p><strong><em>a</em></strong></p>")
+  assert_eq(to_html("2 * 3 ** 4"), "<p>2 * 3 ** 4</p>")
+  assert_eq(to_html("snake_case_name"), "<p>snake_case_name</p>")
+  assert_eq(to_html("~~a~~"), "<p><del>a</del></p>")
+}
+
+test "code spans hide the marks inside them" {
+  assert_eq(to_html("`a*b*` ``x`y``"), "<p><code>a*b*</code> <code>x`y</code></p>")
+  assert_eq(to_html("**`a**b`**"), "<p><strong><code>a**b</code></strong></p>")
+}
+
+test "a line break joins Japanese and separates words" {
+  assert_eq(to_html("日本\n語"), "<p>日本語</p>")
+  assert_eq(to_html("two\nwords"), "<p>two words</p>")
+  assert_eq(to_html("a  \nb"), "<p>a<br>b</p>")
+}
+
+test "links and images" {
+  assert_eq(to_html("[a`]`b](x.md#y \"t\")"), "<p><a href=\"x.md#y\">a<code>]</code>b</a></p>")
+  assert_eq(to_html("[a](b_(c).md)"), "<p><a href=\"b_(c).md\">a</a></p>")
+  assert(has("見て https://example.com/a?b=1。", "href=\"https://example.com/a?b=1\""))
+  assert(has("![図](a.svg)", "<img src=\"a.svg\" alt=\"図\""))
+}
+
+test "a document cannot run a script" {
+  assert(not has("<script>alert(1)</script>", "<script"))
+  assert(not has("<img src=x onerror=alert(1)>", "<img"))
+  assert(not has("<b onclick=alert(1)>a</b>", "<b onclick"))
+  assert(not has("[a](javascript:alert(1))", "href=\"javascript"))
+  assert(not has("```\"><script>\n```", "<script"))
+  assert(has("a<br>b", "a<br>b"))
+}
+
+test "a table keeps escaped pipes, alignment and short rows" {
+  let t = to_html("| a | b |\n| --- | ---: |\n| `x \\| y` | 1 |\n| z |")
+  assert(string.contains(t, "<td><code>x | y</code></td><td class=\"end\">1</td>"))
+  assert(string.contains(t, "<td>z</td><td class=\"end\"></td>"))
+}
+
+test "a table can follow a paragraph line" {
+  assert(has("前文\n| a | b |\n|---|---|\n| 1 | 2 |", "<p>前文</p>"))
+  assert(has("前文\n| a | b |\n|---|---|\n| 1 | 2 |", "<td>1</td>"))
+}
+
+test "lists nest, count and check" {
+  assert_eq(to_html("- a\n  - b\n- c"), "<ul><li>a<ul><li>b</li></ul>\n</li><li>c</li></ul>")
+  assert_eq(to_html("1. a\n2. b\n3. c"), "<ol><li>a</li><li>b</li><li>c</li></ol>")
+  assert(has("3. a\n4. b", "<ol start=\"3\"><li>a</li><li>b</li></ol>"))
+  assert(has("- [x] a", "checked disabled> a"))
+  assert(has("1. a\n\n   ```sh\n   ls\n   ```\n2. b", "<code class=\"language-sh\">ls</code>"))
+  assert(has("- a\n\n- b", "<li><p>a</p>"))
+}
+
+test "a list item continues on a lazy line" {
+  assert_eq(to_html("- a\nb"), "<ul><li>a b</li></ul>")
+}
+
+test "quotes and alerts" {
+  assert(has("> a\n> - b", "<blockquote><p>a</p>"))
+  assert(has("> [!WARNING]\n> a", "class=\"alert warning\""))
+}
+
+test "fences keep their text and end at the document" {
+  assert_eq(to_html("```ts\na < b\n\n# c\n```"), "<pre><code class=\"language-ts\">a &lt; b\n\n# c</code></pre>")
+  assert(has("````md\n```\nx\n```\n````", "```\nx\n```"))
+  assert(has("```\nopen", "open</code>"))
+  assert(has("```mermaid\ngraph TD\n```", "<pre class=\"mermaid\">graph TD</pre>"))
+}
+
+test "front matter, rules and setext headings" {
+  assert(has("---\na: 1\n---\n# t", "language-yaml"))
+  assert(has("a\n\n---\n\nb", "<hr>"))
+  assert(has("題\n===", "<h1 "))
+}
+
+test "a URL stays under the root and out of hidden files" {
+  assert_eq(place.from_url("/docs/%E8%A8%AD%E8%A8%88.md?x=1"), ok("docs/設計.md"))
+  assert_eq(place.from_url("/"), ok(""))
+  assert(result.is_err(place.from_url("/../etc/passwd")))
+  assert(result.is_err(place.from_url("/%2e%2e/etc/passwd")))
+  assert(result.is_err(place.from_url("/.env")))
+  assert(result.is_err(place.from_url("/.git/config")))
+  assert_eq(place.from_url("/.claude/skills/a/SKILL.md"), ok(".claude/skills/a/SKILL.md"))
+  assert_eq(place.to_url("docs/設計 1.md"), "/docs/%E8%A8%AD%E8%A8%88%201.md")
+}
+
+test "only this machine's names are answered" {
+  assert(server.is_local("127.0.0.1:8080"))
+  assert(server.is_local("localhost:1"))
+  assert(not server.is_local("evil.example:8080"))
+}

@@ -1,0 +1,39 @@
+// place — which files a page may show, and the URL each one has.
+//
+// The root is the repository the opened file belongs to, or its directory when
+// there is none. A URL path is a path under the root, so a relative link in a
+// document resolves in the browser the way it does on GitHub.
+import fs
+import path
+import url
+
+effect fn root_of(file: String) -> String = {
+  let home = if fs.is_dir(file)! then file else path.dirname(file)
+  var at = home
+  while at != "/" and not fs.exists(path.join(at, ".git"))! {
+    at = path.dirname(at)
+  }
+  if at == "/" then home else at
+}
+
+/// The URL path of a path relative to the root: each component percent-encoded.
+fn to_url(relative: String) -> String = "/" + (string.split(relative, "/") |> list.filter((c) => c != "" and c != ".") |> list.map(url.encode_component) |> list.join("/"))
+
+/// The path under the root a URL path names, "" for the root itself.
+fn from_url(target: String) -> String! = {
+  let raw = list.first(string.split(target, "?")) ?? ""
+  let decoded = url.decode_component(raw)!
+  let relative = string.split(decoded, "/") |> list.filter((c) => c != "") |> list.join("/")
+  let _ = path.join_within("/", if relative == "" then "." else relative) |> result.map_err((_) => "ルートの外は開けません")!
+  guard is_open(relative) else err("隠しファイルは Markdown だけを開けます")
+  relative
+}
+
+fn is_markdown(file: String) -> Bool = {
+  let ext = string.to_lower(path.extension(file) ?? "")
+  ext == "md" or ext == "markdown" or ext == ".md" or ext == ".markdown"
+}
+
+// `.env`, `.git/config` and the like stay closed: only Markdown is shown from
+// a hidden file or directory.
+fn is_open(relative: String) -> Bool = is_markdown(relative) or not (string.split(relative, "/") |> list.any((c) => string.starts_with(c, ".")))
