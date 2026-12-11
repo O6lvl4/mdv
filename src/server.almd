@@ -3,9 +3,11 @@
 import env
 import fs
 import http
+import json
 import path
 import self.ast.{Fence}
 import self.block
+import self.chars
 import self.page
 import self.place
 import self.render
@@ -26,6 +28,7 @@ effect fn handle(req: HttpRequest) -> HttpResponse = {
   let target = http.path(req)
   if not is_local(http.header(req, "host") ?? "") then http.response(403, "このホスト名では開けません")
   else match string.strip_prefix(target, "/.mdv/") {
+    some("settings") => save_settings(req)!,
     some("version") => version(http.header(req, "x-mdv-path") ?? "/")!,
     some(name) => asset(name)!,
     none => show(target)!,
@@ -43,21 +46,71 @@ effect fn asset_dir() -> String = env.get("MDV_ASSETS") ?? path.join(
   ".local/share/mdv",
 )
 
+let SCRIPTS = ["app.js", "settings.js", "figures.js"]
+
+let VENDORED = ["highlight", "mermaid", "katex"]
+
+// What the page asks for by name: mdv's own files, the libraries, KaTeX's fonts.
 local effect fn asset(name: String) -> HttpResponse = {
-  let file = match name {
-    "style.css" => "style.css",
-    "app.js" => "app.js",
-    "hl-light.css" => "vendor/hl-light.css",
-    "hl-dark.css" => "vendor/hl-dark.css",
-    "highlight.js" => "vendor/highlight.min.js",
-    "mermaid.js" => "vendor/mermaid.min.js",
-    _ => "",
+  let stem = path.stem(name)
+  let font = string.strip_prefix(name, "fonts/KaTeX_") ?? ""
+  let plain = list.all(
+    string.to_list(font),
+    (c) => chars.is_ascii_alnum(c) or c == "-" or c == "_" or c == ".",
+  )
+  if list.contains(SCRIPTS, name) then script(name)!
+  else if string.ends_with(name, ".js") and list.contains(VENDORED, stem) then script("vendor/${stem}.min.js")!
+  else if name == "style.css" then css(name)!
+  else if name == "katex.css" then css("vendor/katex.min.css")!
+  else if name == "hl-light.css" or name == "hl-dark.css" then css("vendor/" + name)!
+  else if plain and string.ends_with(font, ".woff2") then http.response(
+    200,
+    http.typed("font/woff2", fs.read_bytes(path.join(asset_dir()!, "vendor/" + name))!),
+  )
+  else http.response(404, "ありません")
+}
+
+local effect fn script(file: String) -> HttpResponse = http.response(
+  200,
+  http.typed("text/javascript", fs.read_bytes(path.join(asset_dir()!, file))!),
+)
+
+local effect fn css(file: String) -> HttpResponse = http.response(
+  200,
+  http.typed("text/css", fs.read_bytes(path.join(asset_dir()!, file))!),
+)
+
+// ── The reader's settings ──
+let SETTINGS_LIMIT = 65536
+
+local effect fn settings_dir() -> String = path.join(env.get("HOME") ?? "/", ".config/mdv")
+
+/// The saved settings as JSON. A file that cannot be read is no settings: the page still opens.
+effect fn settings() -> String = match fs.read_text_if_exists(path.join(settings_dir()!, "settings.json")) {
+  ok(some(text)) => text,
+  _ => "{}",
+}
+
+// Only mdv's own page can send the X-Mdv header: for another site the browser
+// asks first, and this server never says yes.
+local effect fn save_settings(req: HttpRequest) -> HttpResponse = {
+  let text = http.body(req)
+  let is_object = match json.parse(text) {
+    ok(v) => result.is_ok(value.as_object(v)),
+    err(_) => false,
   }
-  if file == "" then http.response(404, "ありません")
+  if http.method(req) != "POST" or http.header(req, "x-mdv") != some("settings") then http.response(
+    403,
+    "この要求は受け付けません",
+  )
+  else if not is_object or string.byte_len(text) > SETTINGS_LIMIT then http.response(
+    400,
+    "設定として読めません",
+  )
   else {
-    let data = fs.read_bytes(path.join(asset_dir()!, file))!
-    if string.ends_with(file, ".css") then http.response(200, http.typed("text/css", data))
-    else http.response(200, http.typed("text/javascript", data))
+    fs.mkdir_p(settings_dir()!)!
+    fs.write_text(path.join(settings_dir()!, "settings.json"), text)!
+    http.response(200, "保存しました")
   }
 }
 
@@ -88,7 +141,7 @@ local fn with_policy(status: Int, body: SafeHtml) -> HttpResponse = http.with_he
 )
 
 effect fn show(target: String) -> HttpResponse = match place.from_url(target) {
-  err(e) => with_policy(403, page.of_message("", e)),
+  err(e) => with_policy(403, page.of_message("", settings()!, e)),
   ok(relative) => {
     let root = place.root_of(opened()!)!
     let answer = if fs.is_dir(path.join(root, relative))! then directory(root, relative) else file(
@@ -97,7 +150,7 @@ effect fn show(target: String) -> HttpResponse = match place.from_url(target) {
     )
     match answer {
       ok(resp) => resp,
-      err(_) => with_policy(404, page.of_message(relative, "${relative} を読めません")),
+      err(_) => with_policy(404, page.of_message(relative, settings()!, "${relative} を読めません")),
     }
   },
 }
@@ -114,7 +167,7 @@ local effect fn directory(root: String, relative: String) -> HttpResponse = {
     else if place.is_markdown(n) then list.push(files, n)
     else ()
   }
-  with_policy(200, page.of_directory(relative, stamp(root, relative)!, dirs, files))
+  with_policy(200, page.of_directory(relative, stamp(root, relative)!, settings()!, dirs, files))
 }
 
 // Read through the root's handle, so a symbolic link cannot lead outside it.
@@ -140,7 +193,7 @@ local effect fn file(root: String, relative: String) -> HttpResponse = {
       else [Fence(ext, text)]
       with_policy(
         200,
-        page.of_document(relative, stamp(root, relative)!, render.document(blocks)),
+        page.of_document(relative, stamp(root, relative)!, settings()!, render.document(blocks)),
       )
     },
   }

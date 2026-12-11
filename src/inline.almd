@@ -1,66 +1,73 @@
-// inline — the text inside a block: emphasis, code, links, images, breaks.
+// inline — the text inside a block, by CommonMark's and GitHub's rules.
 //
-// Two departures from CommonMark, both for Japanese text:
-//   - `**「強調」**は` is bold. CommonMark's flanking rule refuses a closer
-//     that follows punctuation and precedes a letter, which Japanese text,
-//     written without spaces, does all the time.
+// The text is cut into pieces first: whole nodes (code, links, tags, math)
+// and the runs of `*`, `_` and `~` between them. The runs are then paired.
+//
+// Where Japanese text, written without spaces, is badly served, the rule differs:
+//   - `**「強調」**は` is bold. CommonMark refuses a run between punctuation
+//     and a letter; here the run counts when either neighbor is Japanese.
 //   - A line break between two Japanese characters joins them without a space.
-import self.ast.{Inline, Text, Code, Strong, Em, Strike, Link, Image, Tag, Break}
+//   - `1~3、5~10` is not struck through: a single `~` inside a word is text.
+import self.ast.{Inline, Refs, Text, Code, Strong, Em, Strike, Link, Image, Emoji, Math, Note, Tag, Break}
+import self.ast
 import self.chars
+import self.emoji
+import self.entity
+import self.link
+import self.tag
 
-// Tags a document may use as HTML. No attribute is ever kept, so none of them
-// can run a script; every other tag is shown as the text it is.
-let TAGS = [
-  "br",
-  "b",
-  "i",
-  "u",
-  "s",
-  "em",
-  "strong",
-  "del",
-  "ins",
-  "kbd",
-  "sub",
-  "sup",
-  "small",
-  "mark",
-  "details",
-  "summary"
-]
+/// refs is what the document defines; bare is whether a bare URL becomes a link.
+type Scope = { refs: Refs, bare: Bool }
 
-fn parse(text: String) -> List[Inline] = {
+type Piece = | Whole(Inline) | Run { mark: String, size: Int, opens: Bool, closes: Bool }
+
+/// What starts at i: its nodes, where the text goes on, and how many
+/// characters before i belong to it.
+type Hit = { nodes: List[Inline], next: Int, back: Int }
+
+fn parse(text: String, refs: Refs) -> List[Inline] = {
   let cs = string.to_list(text)
-  nodes(cs, 0, list.len(cs), false)
+  nodes(cs, 0, list.len(cs), Scope { refs: refs, bare: true })
 }
 
-type Hit = { node: Inline, next: Int }
+local fn nodes(cs: List[String], from: Int, to: Int, scope: Scope) -> List[Inline] = pair(pieces(cs, from, to, scope))
 
-local fn nodes(cs: List[String], from: Int, to: Int, in_link: Bool) -> List[Inline] = {
-  var out: List[Inline] = []
+local fn hit(node: Inline, next: Int) -> Hit? = some(Hit { nodes: [node], next: next, back: 0 })
+
+// ── Cutting ──
+local fn pieces(cs: List[String], from: Int, to: Int, scope: Scope) -> List[Piece] = {
+  var out: List[Piece] = []
   var buf = ""
   var i = from
   while i < to {
     let c = chars.at(cs, i)
     if c == "\n" then {
       let hard = string.ends_with(buf, "  ")
-      let before = string.trim_end(buf)
-      let glued = chars.is_spaceless(string.last(before) ?? "") and chars.is_spaceless(chars.at(cs, i + 1))
-      buf = if hard or glued or before == "" then before else before + " "
+      buf = string.trim_end(buf)
       if hard then {
-        list.push(out, Text(buf))
-        list.push(out, Break)
+        list.push(out, Whole(Text(buf)))
+        list.push(out, Whole(Break))
         buf = ""
-      } else ()
-      i = i + 1
-    } else match special(cs, i, to, in_link) {
-      some(hit) => {
-        if buf != "" then {
-          list.push(out, Text(buf))
-          buf = ""
-        } else ()
-        list.push(out, hit.node)
-        i = hit.next
+      } else if not (chars.is_spaceless(beyond(cs, i, 0 - 1)) and chars.is_spaceless(beyond(cs, i, 1))) then { string.push(
+        buf,
+        " ",
+      ) } else ()
+      i = chars.skip_space(cs, i, to)
+    } else if c == "*" or c == "_" or c == "~" then {
+      let size = chars.run_len(cs, i, to, c)
+      if buf != "" then list.push(out, Whole(Text(buf))) else ()
+      buf = ""
+      list.push(out, run(cs, i, c, size))
+      i = i + size
+    } else match special(cs, i, to, scope) {
+      some(h) => {
+        let before = string.drop_end(buf, h.back)
+        if before != "" then list.push(out, Whole(Text(before))) else ()
+        buf = ""
+        for node in h.nodes {
+          list.push(out, Whole(node))
+        }
+        i = h.next
       },
       none => {
         string.push(buf, c)
@@ -68,257 +75,281 @@ local fn nodes(cs: List[String], from: Int, to: Int, in_link: Bool) -> List[Inli
       },
     }
   }
-  if buf != "" then list.push(out, Text(buf)) else ()
+  if buf != "" then list.push(out, Whole(Text(buf))) else ()
   out
 }
 
-local fn special(cs: List[String], i: Int, to: Int, in_link: Bool) -> Hit? = match chars.at(cs, i) {
+// The nearest character on one side of i that is neither a space nor a mark.
+local fn beyond(cs: List[String], i: Int, step: Int) -> String = {
+  var j = i + step
+  while chars.is_space(chars.at(cs, j)) or list.contains(["*", "_", "~"], chars.at(cs, j)) {
+    j = j + step
+  }
+  if j < 0 then "" else chars.at(cs, j)
+}
+
+local fn run(cs: List[String], i: Int, mark: String, size: Int) -> Piece = {
+  let prev = if i == 0 then "" else chars.at(cs, i - 1)
+  let next = chars.at(cs, i + size)
+  let japanese = chars.is_spaceless(prev) or chars.is_spaceless(next)
+  let left = not chars.is_blank(next) and (not chars.is_punct(next) or chars.is_blank(prev) or chars.is_punct(prev) or japanese)
+  let right = not chars.is_blank(prev) and (not chars.is_punct(prev) or chars.is_blank(next) or chars.is_punct(next) or japanese)
+  if mark == "*" or (mark == "~" and size == 2) then Run {
+    mark: mark,
+    size: size,
+    opens: left,
+    closes: right,
+  } else if mark == "~" and size > 2 then Whole(Text(string.repeat(mark, size)))
+  else Run {
+    mark: mark,
+    size: size,
+    opens: left and (not right or chars.is_punct(prev)),
+    closes: right and (not left or chars.is_punct(next)),
+  }
+}
+
+// ── Pairing ──
+//
+// An open run and the nodes since it. The bottom one has no mark.
+type Open = { mark: String, left: Int, size: Int, both: Bool, inner: List[Inline] }
+
+local fn pair(ps: List[Piece]) -> List[Inline] = {
+  var stack = [
+    Open { mark: "", left: 0, size: 0, both: false, inner: [] }
+  ]
+  for p in ps {
+    match p {
+      Whole(node) => {
+        stack = add(stack, [node])
+      },
+      Run { mark, size, opens, closes } => {
+        var left = size
+        var going = closes
+        while going and left > 0 {
+          match opener(stack, mark, left, size, opens) {
+            none => {
+              going = false
+            },
+            some(k) => {
+              stack = fold_down(stack, k)
+              let open = stack[k]
+              let used = if mark == "~" then left
+              else if open.left >= 2 and left >= 2 then 2 else 1
+              let node = if mark == "~" then Strike(open.inner)
+              else if used == 2 then Strong(open.inner)
+              else Em(open.inner)
+              left = left - used
+              stack = if open.left == used then add(list.take(stack, k), [node])
+              else list.take(stack, k) + [
+                { ...open, left: open.left - used, inner: [node] }
+              ]
+            },
+          }
+        }
+        if left > 0 and opens then {
+          list.push(stack, Open { mark: mark, left: left, size: size, both: closes, inner: [] })
+        } else if left > 0 then {
+          stack = add(stack, [Text(string.repeat(mark, left))])
+        } else ()
+      },
+    }
+  }
+  fold_down(stack, 0)[0].inner
+}
+
+local fn add(stack: List[Open], more: List[Inline]) -> List[Open] = {
+  let top = stack[list.len(stack) - 1]
+  list.drop_end(stack, 1) + [
+    { ...top, inner: top.inner + more }
+  ]
+}
+
+// The runs above k found no partner: they are text inside it.
+local fn fold_down(stack: List[Open], k: Int) -> List[Open] = list.fold(
+  list.drop(stack, k + 1),
+  list.take(stack, k + 1),
+  (kept, o) => add(kept, [
+    Text(string.repeat(o.mark, o.left))
+  ] + o.inner),
+)
+
+local fn opener(stack: List[Open], mark: String, left: Int, size: Int, both: Bool) -> Int? = {
+  var k = list.len(stack) - 1
+  var found: Int? = none
+  while k > 0 and found == none {
+    let o = stack[k]
+    // CommonMark's rule of three: `*foo**bar*` is one emphasis, not two.
+    let clash = (o.both or both) and (o.size + size) % 3 == 0 and not (o.size % 3 == 0 and size % 3 == 0)
+    if o.mark == mark and (if mark == "~" then o.left == left
+    else not clash) then {
+      found = some(k)
+    } else {
+      k = k - 1
+    }
+  }
+  found
+}
+
+// ── Whole nodes ──
+local fn special(cs: List[String], i: Int, to: Int, scope: Scope) -> Hit? = match chars.at(cs, i) {
   "\\" => escape(cs, i, to),
   "`" => code(cs, i, to),
-  "*" => emphasis(cs, i, to, "*", in_link),
-  "_" => emphasis(cs, i, to, "_", in_link),
-  "~" => strike(cs, i, to, in_link),
-  "!" => if chars.at(cs, i + 1) == "[" then image(cs, i, to)
+  "!" => if chars.at(cs, i + 1) == "[" then image(cs, i, to, scope)
   else none,
-  "[" => if in_link then none
-  else link(cs, i, to),
-  "<" => angle(cs, i, to, in_link),
-  "h" => if in_link then none
-  else bare_url(cs, i, to),
-  "&" => entity(cs, i, to),
+  "[" => match note(cs, i, to, scope) {
+    some(h) => some(h),
+    none => bracket(cs, i, to, scope),
+  },
+  "<" => angle(cs, i, to),
+  "&" => reference(cs, i, to),
+  "$" => math(cs, i, to),
+  ":" => glyph(cs, i, to),
+  "h" => if scope.bare then bare_url(cs, i, to)
+  else none,
+  "w" => if scope.bare then bare_url(cs, i, to)
+  else none,
+  "@" => if scope.bare then email(cs, i, to)
+  else none,
   _ => none,
 }
 
 local fn escape(cs: List[String], i: Int, to: Int) -> Hit? = {
   let next = chars.at(cs, i + 1)
   if i + 1 >= to then none
-  else if next == "\n" then some(Hit { node: Break, next: i + 2 })
-  else if chars.is_ascii_punct(next) then some(Hit { node: Text(next), next: i + 2 })
+  else if next == "\n" then hit(Break, i + 2)
+  else if chars.is_ascii_punct(next) then hit(Text(next), i + 2)
   else none
-}
-
-// ── Code spans ──
-// The index of the run of exactly n backticks that closes a span, if any.
-local fn code_close(cs: List[String], from: Int, to: Int, n: Int) -> Int? = {
-  var j = from
-  var found: Int? = none
-  while j < to and found == none {
-    let run = chars.run_len(cs, j, to, "`")
-    if run == n then {
-      found = some(j)
-    } else {
-      j = j + (if run == 0 then 1 else run)
-    }
-  }
-  found
-}
-
-// Past the code span that opens at j, or past its backticks when nothing closes it.
-local fn skip_code(cs: List[String], j: Int, to: Int) -> Int = {
-  let n = chars.run_len(cs, j, to, "`")
-  match code_close(cs, j + n, to, n) {
-    some(k) => k + n,
-    none => j + n,
-  }
 }
 
 local fn code(cs: List[String], i: Int, to: Int) -> Hit? = {
   let n = chars.run_len(cs, i, to, "`")
-  match code_close(cs, i + n, to, n) {
-    none => some(Hit { node: Text(string.repeat("`", n)), next: i + n }),
+  match link.close_code(cs, i + n, to, n) {
+    none => hit(Text(string.repeat("`", n)), i + n),
     some(k) => {
       let body = chars.slice(cs, i + n, k) |> string.replace("\n", " ")
       let padded = string.starts_with(body, " ") and string.ends_with(body, " ") and string.trim(body) != ""
-      let text = if padded then string.slice(body, 1, string.len(body) - 1)
-      else body
-      some(Hit { node: Code(text), next: k + n })
+      hit(Code(if padded then string.slice(body, 1, string.len(body) - 1)
+      else body), k + n)
     },
   }
 }
 
-// ── Emphasis ──
-// The index where n marks close the span opened before `from`.
-local fn mark_close(cs: List[String], from: Int, to: Int, c: String, n: Int) -> Int? = {
-  var j = from
-  var found: Int? = none
-  while j < to and found == none {
-    let here = chars.at(cs, j)
-    if here == "\\" then {
-      j = j + 2
-    } else if here == "`" then {
-      j = skip_code(cs, j, to)
-    } else if here == c then {
-      let run = chars.run_len(cs, j, to, c)
-      let closes = (run == n or run == 3) and j > from and not chars.is_blank(chars.at(cs, j - 1))
-      let at = j + run - n
-      if closes and (c != "_" or not chars.is_word(chars.at(cs, j + run))) then {
-        found = some(at)
-      } else {
-        j = j + run
-      }
-    } else {
-      j = j + 1
-    }
-  }
-  found
-}
-
-local fn emphasis(cs: List[String], i: Int, to: Int, c: String, in_link: Bool) -> Hit? = {
-  let run = chars.run_len(cs, i, to, c)
-  let literal = some(Hit { node: Text(string.repeat(c, run)), next: i + run })
-  let opens = run <= 3 and not chars.is_blank(chars.at(cs, i + run)) and i + run < to
-  let inside_word = c == "_" and i > 0 and chars.is_word(chars.at(cs, i - 1))
-  if not opens or inside_word then literal
-  else match mark_close(cs, i + run, to, c, run) {
-    some(k) => {
-      let inner = nodes(cs, i + run, k, in_link)
-      let node = match run {
-        1 => Em(inner),
-        2 => Strong(inner),
-        _ => Strong([Em(inner)]),
-      }
-      some(Hit { node: node, next: k + run })
-    },
-    none => literal,
-  }
-}
-
-local fn strike(cs: List[String], i: Int, to: Int, in_link: Bool) -> Hit? = {
-  let run = chars.run_len(cs, i, to, "~")
-  if run != 2 or chars.is_blank(chars.at(cs, i + 2)) then none
-  else match mark_close(cs, i + 2, to, "~", 2) {
-    some(k) => some(Hit { node: Strike(nodes(cs, i + 2, k, in_link)), next: k + 2 }),
-    none => none,
-  }
-}
-
-// ── Links and images ──
-// The `]` that matches the `[` before `from`.
-local fn bracket_close(cs: List[String], from: Int, to: Int) -> Int? = {
-  var j = from
-  var depth = 1
-  var found: Int? = none
-  while j < to and found == none {
-    match chars.at(cs, j) {
-      "\\" => {
-        j = j + 2
-      },
-      "`" => {
-        j = skip_code(cs, j, to)
-      },
-      "[" => {
-        depth = depth + 1
-        j = j + 1
-      },
-      "]" => {
-        depth = depth - 1
-        if depth == 0 then {
-          found = some(j)
-        } else {
-          j = j + 1
-        }
-      },
-      _ => {
-        j = j + 1
-      },
-    }
-  }
-  found
-}
-
-type Target = { href: String, next: Int }
-
-// `(href "title")` starting at the `(`. The title is read and dropped.
-local fn target(cs: List[String], open: Int, to: Int) -> Target? = {
-  if chars.at(cs, open) != "(" then none
-  else {
-    var j = open + 1
-    while j < to and chars.is_blank(chars.at(cs, j)) {
-      j = j + 1
-    }
-    let angled = chars.at(cs, j) == "<"
-    if angled then {
-      j = j + 1
-    } else ()
-    var href = ""
-    var depth = 0
-    var reading = true
-    while j < to and reading {
-      let c = chars.at(cs, j)
-      let ends = if angled then c == ">" else chars.is_blank(c) or (c == ")" and depth == 0)
-      if ends then {
-        reading = false
-      } else if c == "\\" and chars.is_ascii_punct(chars.at(cs, j + 1)) then {
-        string.push(href, chars.at(cs, j + 1))
-        j = j + 2
-      } else {
-        depth = if c == "(" then depth + 1
-        else if c == ")" then depth - 1 else depth
-        string.push(href, c)
-        j = j + 1
-      }
-    }
-    if angled then {
-      j = j + 1
-    } else ()
-    let rest = skip_title(cs, j, to)
-    if rest < to and chars.at(cs, rest) == ")" then some(Target { href: href, next: rest + 1 })
+local fn reference(cs: List[String], i: Int, to: Int) -> Hit? = match entity.read(cs, i) {
+  some(e) => if e.next <= to then hit(Text(e.text), e.next)
+  else none,
+  none => {
+    // A name this program does not know is left for the browser.
+    let end = chars.find_at(cs, i, int.min(i + 32, to), ";")!
+    let name = list.slice(cs, i + 1, end)
+    if not list.is_empty(name) and list.all(name, chars.is_ascii_alnum) then hit(
+      Tag(chars.slice(cs, i, end + 1)),
+      end + 1,
+    )
     else none
-  }
+  },
 }
 
-local fn skip_title(cs: List[String], from: Int, to: Int) -> Int = {
-  var j = from
-  while j < to and chars.is_blank(chars.at(cs, j)) {
-    j = j + 1
-  }
-  let quote = chars.at(cs, j)
-  if quote == "\"" or quote == "'" then {
-    j = j + 1
-    while j < to and chars.at(cs, j) != quote {
-      j = j + 1
-    }
-    j = j + 1
-    while j < to and chars.is_blank(chars.at(cs, j)) {
-      j = j + 1
-    }
-  } else ()
-  j
-}
+// ── Links, images, footnotes ──
+local fn has_link(xs: List[Inline]) -> Bool = list.any(
+  xs,
+  (x) => match x {
+    Link { .. } => true,
+    Strong(inner) => has_link(inner),
+    Em(inner) => has_link(inner),
+    Strike(inner) => has_link(inner),
+    _ => false,
+  },
+)
 
-local fn link(cs: List[String], i: Int, to: Int) -> Hit? = {
-  let close = bracket_close(cs, i + 1, to)!
-  let dest = target(cs, close + 1, to)!
-  some(Hit { node: Link(dest.href, nodes(cs, i + 1, close, true)), next: dest.next })
-}
-
-local fn image(cs: List[String], i: Int, to: Int) -> Hit? = {
-  let close = bracket_close(cs, i + 2, to)!
-  let dest = target(cs, close + 1, to)!
-  some(Hit { node: Image(dest.href, chars.slice(cs, i + 2, close)), next: dest.next })
-}
-
-local fn starts_with_at(cs: List[String], i: Int, to: Int, word: String) -> Bool = chars.slice(
+// Where the text in brackets that ends at close points to, and what follows it.
+local fn reach(cs: List[String], open: Int, close: Int, to: Int, refs: Refs) -> link.Target? = match link.target(
   cs,
-  i,
-  int.min(to, i + string.len(word)),
-) == word
+  close + 1,
+  to,
+) {
+  some(t) => some(t),
+  none => {
+    let end = if chars.at(cs, close + 1) == "[" and close + 1 < to then link.close_bracket(
+      cs,
+      close + 2,
+      to,
+    )
+    else none
+    let own = chars.slice(cs, open + 1, close)
+    let named = match end {
+      some(e) => if string.trim(chars.slice(cs, close + 2, e)) == "" then own
+      else chars.slice(cs, close + 2, e),
+      none => own,
+    }
+    map.get(refs.links, link.normal(named)) |> option.map((dest) => link.Target {
+      dest: dest,
+      next: option.map(end, (e) => e + 1) ?? (close + 1),
+    })
+  },
+}
+
+local fn bracket(cs: List[String], i: Int, to: Int, scope: Scope) -> Hit? = {
+  let close = link.close_bracket(cs, i + 1, to)!
+  let found = reach(cs, i, close, to, scope.refs)!
+  let inner = nodes(cs, i + 1, close, { ...scope, bare: false })
+  // A link holds no link: the inner one wins and these brackets are text.
+  if has_link(inner) then some(Hit {
+    nodes: [Text("[")] + inner + [Text("]")],
+    next: close + 1,
+    back: 0,
+  })
+  else hit(Link { href: found.dest.href, title: found.dest.title, inner: inner }, found.next)
+}
+
+local fn image(cs: List[String], i: Int, to: Int, scope: Scope) -> Hit? = {
+  let close = link.close_bracket(cs, i + 2, to)!
+  let found = reach(cs, i + 1, close, to, scope.refs)!
+  let alt = ast.plain(nodes(cs, i + 2, close, { ...scope, bare: false }))
+  hit(Image { src: found.dest.href, title: found.dest.title, alt: alt }, found.next)
+}
+
+local fn note(cs: List[String], i: Int, to: Int, scope: Scope) -> Hit? = {
+  if chars.at(cs, i + 1) != "^" then none
+  else {
+    let close = chars.find_at(cs, i + 2, to, "]")!
+    let label = link.normal(chars.slice(cs, i + 2, close))
+    if map.contains(scope.refs.notes, label) then hit(Note(label), close + 1) else none
+  }
+}
+
+// ── Bare addresses ──
+local fn after_word(cs: List[String], i: Int) -> Bool = i > 0 and chars.is_ascii_alnum(chars.at(cs, i - 1))
 
 local fn is_url_char(c: String) -> Bool = {
   let n = string.to_codepoint(c) ?? 0
-  n > 32 and n < 127 and c != "<" and c != ">" and c != "\"" and c != "`" and c != "|" and c != "\\"
+  n > 32 and n < 127 and not list.contains(
+    [
+      "<",
+      ">",
+      "\"",
+      "`",
+      "|",
+      "\\"
+    ],
+    c,
+  )
 }
 
 local fn bare_url(cs: List[String], i: Int, to: Int) -> Hit? = {
-  let scheme = starts_with_at(cs, i, to, "https://") or starts_with_at(cs, i, to, "http://")
-  if not scheme or (i > 0 and string.is_alphanumeric(chars.at(cs, i - 1))) then none
+  let www = chars.has_at(cs, i, to, "www.")
+  let starts = www or chars.has_at(cs, i, to, "https://") or chars.has_at(cs, i, to, "http://")
+  if not starts or after_word(cs, i) then none
   else {
     var j = i
     while j < to and is_url_char(chars.at(cs, j)) {
       j = j + 1
     }
     let text = trim_url(chars.slice(cs, i, j))
-    some(Hit { node: Link(text, [Text(text)]), next: i + string.len(text) })
+    if string.ends_with(text, "//") or string.len(text) <= 4 then none
+    else hit(
+      Link { href: if www then "http://" + text else text, title: "", inner: [Text(text)] },
+      i + string.len(text),
+    )
   }
 }
 
@@ -326,61 +357,110 @@ local fn bare_url(cs: List[String], i: Int, to: Int) -> Hit? = {
 local fn trim_url(s: String) -> String = {
   let last = string.last(s) ?? ""
   let unbalanced = last == ")" and string.count_matches(s, ")") > string.count_matches(s, "(")
-  if unbalanced or string.contains(".,;:!?'*_~]", last) and last != "" then trim_url(string.drop_end(s, 1)) else s
+  if last != "" and (unbalanced or string.contains(".,;:!?'*_~]", last)) then trim_url(string.drop_end(s, 1)) else s
 }
 
-// ── `<…>`: an autolink, a comment, or one of TAGS ──
-local fn angle(cs: List[String], i: Int, to: Int, in_link: Bool) -> Hit? = {
-  if starts_with_at(cs, i, to, "<!--") then comment(cs, i, to)
-  else {
-    var j = i + 1
-    while j < to and chars.at(cs, j) != ">" and chars.at(cs, j) != "<" {
-      j = j + 1
-    }
-    if chars.at(cs, j) != ">" or j >= to then none
-    else {
-      let body = chars.slice(cs, i + 1, j)
-      let is_url = (string.starts_with(body, "https://") or string.starts_with(body, "http://")) and not string.contains(
-        body,
-        " ",
-      )
-      if is_url and not in_link then some(Hit { node: Link(body, [Text(body)]), next: j + 1 })
-      else option.map(tag(body), (t) => Hit { node: Tag(t), next: j + 1 })
-    }
+local fn is_mail_char(c: String) -> Bool = chars.is_ascii_alnum(c) or c == "." or c == "-" or c == "_" or c == "+"
+
+// `name@host.example` around the `@` at i.
+local fn email(cs: List[String], i: Int, to: Int) -> Hit? = {
+  var from = i
+  while from > 0 and is_mail_char(chars.at(cs, from - 1)) {
+    from = from - 1
   }
-}
-
-local fn comment(cs: List[String], i: Int, to: Int) -> Hit? = {
-  var j = i + 4
-  while j < to and not starts_with_at(cs, j, to, "-->") {
-    j = j + 1
+  var end = i + 1
+  while end < to and is_mail_char(chars.at(cs, end)) and chars.at(cs, end) != "+" {
+    end = end + 1
   }
-  some(Hit { node: Tag(""), next: int.min(to, j + 3) })
-}
-
-/// The tag `<body>` is rendered as, or none when it is not one of TAGS.
-fn tag(body: String) -> String? = {
-  let closing = string.starts_with(body, "/")
-  let bare = string.trim(string.strip_suffix(string.strip_prefix(body, "/") ?? body, "/") ?? body)
-  let name = string.to_lower(bare)
-  if name == "details open" and not closing then some("<details open>")
-  else if not list.contains(TAGS, name) then none
-  else if name == "br" then some("<br>")
-  else some(if closing then "</${name}>" else "<${name}>")
-}
-
-local fn entity(cs: List[String], i: Int, to: Int) -> Hit? = {
-  var j = i + 1
-  if chars.at(cs, j) == "#" then {
-    j = j + 1
-  } else ()
-  let from = j
-  while j < to and j - from < 10 and string.is_alphanumeric(chars.at(cs, j)) {
-    j = j + 1
-  }
-  if j > from and j < to and chars.at(cs, j) == ";" then some(Hit {
-    node: Tag(chars.slice(cs, i, j + 1)),
-    next: j + 1,
+  let host = trim_url(chars.slice(cs, i + 1, end))
+  let name = chars.slice(cs, from, i)
+  let whole = name != "" and string.contains(host, ".") and not string.starts_with(host, ".") and not string.ends_with(
+    host,
+    "-",
+  )
+  if not whole then none
+  else some(Hit {
+    nodes: [
+      Link { href: "mailto:${name}@${host}", title: "", inner: [Text("${name}@${host}")] }
+    ],
+    next: i + 1 + string.len(host),
+    back: i - from,
   })
-  else none
+}
+
+// ── `<…>`: an address or HTML ──
+local fn angle(cs: List[String], i: Int, to: Int) -> Hit? = match address(cs, i, to) {
+  some(h) => some(h),
+  none => {
+    let found = tag.read(cs, i, to)!
+    option.flat_map(tag.clean(found), (s) => hit(Tag(s), found.next))
+  },
+}
+
+local fn address(cs: List[String], i: Int, to: Int) -> Hit? = {
+  let end = chars.find_at(cs, i + 1, to, ">")!
+  let body = chars.slice(cs, i + 1, end)
+  let is_url = list.any(
+    ["https://", "http://", "mailto:"],
+    (s) => string.starts_with(string.to_lower(body), s),
+  )
+  let blank = list.any(list.slice(cs, i + 1, end), (c) => chars.is_space(c) or c == "<")
+  let parts = string.split(body, "@")
+  let is_mail = list.len(parts) == 2 and list.all(
+    string.to_list(list.join(parts, "")),
+    is_mail_char,
+  ) and string.contains(parts[1], ".")
+  if blank or not (is_url or is_mail) then none
+  else hit(
+    Link {
+      href: if is_mail and not is_url then "mailto:" + body else body,
+      title: "",
+      inner: [Text(body)],
+    },
+    end + 1,
+  )
+}
+
+// ── Math and emoji ──
+//
+// `$…$` needs care in prose about money and shells: the opening `$` follows no
+// letter or digit and no `{` (a template's `${name}`) follows it, neither end
+// touches a space, no letter or digit follows the closing one, and Japanese
+// text counts as math only with a TeX command. $`…`$ has none of these limits.
+local fn math(cs: List[String], i: Int, to: Int) -> Hit? =
+  if chars.has_at(cs, i, to, "$$") then {
+    let end = chars.find_at(cs, i + 2, to, "$$")!
+    let tex = string.trim(chars.slice(cs, i + 2, end))
+    if tex == "" then none
+    else hit(Math { tex: tex, display: true }, end + 2)
+  } else if chars.has_at(cs, i, to, "$`") then {
+    let end = chars.find_at(cs, i + 2, to, "`$")!
+    hit(Math { tex: chars.slice(cs, i + 2, end), display: false }, end + 2)
+  } else if after_word(cs, i) or chars.at(cs, i + 1) == "{" then none
+  else {
+    var end = i + 1
+    while end < to and chars.at(cs, end) != "$" and chars.at(cs, end) != "\n" {
+      end = if chars.at(cs, end) == "\\" then end + 2 else end + 1
+    }
+    let tex = chars.slice(cs, i + 1, int.min(end, to))
+    let body = string.to_list(tex)
+    let edges = chars.is_blank(list.first(body) ?? "") or chars.is_blank(list.last(body) ?? "")
+    let prose = list.any(body, chars.is_spaceless) and not string.contains(tex, "\\")
+    if end >= to or chars.at(cs, end) != "$" or edges or prose or chars.is_ascii_alnum(chars.at(cs, end + 1)) then none
+    else hit(Math { tex: tex, display: false }, end + 1)
+  }
+
+local fn glyph(cs: List[String], i: Int, to: Int) -> Hit? = {
+  var end = i + 1
+  while end < to and (chars.is_ascii_alnum(chars.at(cs, end)) or list.contains(
+    ["_", "+", "-"],
+    chars.at(cs, end),
+  )) {
+    end = end + 1
+  }
+  if end >= to or end == i + 1 or chars.at(cs, end) != ":" then none
+  else {
+    let name = chars.slice(cs, i + 1, end)
+    option.flat_map(emoji.find(name), (g) => hit(Emoji { name: name, glyph: g }, end + 1))
+  }
 }

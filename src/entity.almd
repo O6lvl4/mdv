@@ -1,0 +1,58 @@
+// entity — the character references of HTML: `&amp;`, `&#38;`, `&#x26;`.
+import self.chars
+
+/// A character, and where what follows its reference begins.
+type Char = { text: String, next: Int }
+
+/// `&name;` or `&#n;` at i as the character it names. A name not listed here
+/// is none; the browser knows the rest.
+fn read(cs: List[String], i: Int) -> Char? = {
+  let end = chars.find_at(cs, i, int.min(i + 12, list.len(cs)), ";")!
+  let name = chars.slice(cs, i + 1, end)
+  let text = match name {
+    "amp" => some("&"),
+    "lt" => some("<"),
+    "gt" => some(">"),
+    "quot" => some("\""),
+    "apos" => some("'"),
+    "nbsp" => some("\u{a0}"),
+    "copy" => some("©"),
+    "hellip" => some("…"),
+    "mdash" => some("—"),
+    "ndash" => some("–"),
+    "rarr" => some("→"),
+    "larr" => some("←"),
+    "times" => some("×"),
+    _ => numeric(name),
+  }
+  option.map(text, (t) => Char { text: t, next: end + 1 })
+}
+
+local fn numeric(name: String) -> String? = {
+  let digits = string.strip_prefix(name, "#")!
+  let hex = string.strip_prefix(string.to_lower(digits), "x")
+  let n = match hex {
+    some(h) => int.parse_radix(h, 16)?,
+    none => int.parse(digits)?,
+  }
+  match n {
+    some(0) => some("\u{fffd}"),
+    some(v) => string.from_codepoint(v),
+    none => none,
+  }
+}
+
+/// The text with every reference resolved, as a browser reads an attribute.
+fn decode(s: String) -> String =
+  if not string.contains(s, "&") then s
+  else {
+    let cs = string.to_list(s)
+    var out = ""
+    var i = 0
+    while i < list.len(cs) {
+      let found = if chars.at(cs, i) == "&" then read(cs, i) else none
+      string.push(out, option.map(found, (e) => e.text) ?? chars.at(cs, i))
+      i = option.map(found, (e) => e.next) ?? (i + 1)
+    }
+    out
+  }

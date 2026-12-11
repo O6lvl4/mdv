@@ -1,7 +1,23 @@
 // chars — the character classes Markdown's rules are written in.
 fn at(cs: List[String], i: Int) -> String = list.get(cs, i) ?? ""
 
-fn is_blank(c: String) -> Bool = c == "" or c == " " or c == "\t" or c == "\n" or c == "　"
+fn is_blank(c: String) -> Bool = c == "" or string.is_whitespace(c)
+
+/// The whitespace Markdown's own grammar means: not the full-width space.
+fn is_space(c: String) -> Bool = c == " " or c == "\t" or c == "\n"
+
+fn skip_space(cs: List[String], from: Int, to: Int) -> Int = {
+  var i = from
+  while i < to and is_space(at(cs, i)) {
+    i = i + 1
+  }
+  i
+}
+
+fn is_ascii_alnum(c: String) -> Bool = {
+  let n = string.to_codepoint(c) ?? 0
+  (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122)
+}
 
 fn is_ascii_punct(c: String) -> Bool = {
   let n = string.to_codepoint(c) ?? 0
@@ -9,7 +25,9 @@ fn is_ascii_punct(c: String) -> Bool = {
 }
 
 // Punctuation and symbols outside ASCII: the blocks GitHub drops from a heading's anchor.
-local fn is_wide_punct(n: Int) -> Bool = (n >= 0x00A1 and n <= 0x00BF and n != 0x00AA and n != 0x00B5 and n != 0x00BA) or n == 0x00D7 or n == 0x00F7 or (n >= 0x2000 and n <= 0x206F) or (n >= 0x2190 and n <= 0x2BFF) or (n >= 0x3000 and n <= 0x3004) or (n >= 0x3008 and n <= 0x3020) or n == 0x3030 or n == 0x30FB or (n >= 0xFF01 and n <= 0xFF0F) or (n >= 0xFF1A and n <= 0xFF20) or (n >= 0xFF3B and n <= 0xFF40) or (n >= 0xFF5B and n <= 0xFF65) or n >= 0x1F000 and n <= 0x1FAFF
+local fn is_wide_punct(n: Int) -> Bool = (n >= 0x00A1 and n <= 0x00BF and n != 0x00AA and n != 0x00B5 and n != 0x00BA) or n == 0x00D7 or n == 0x00F7 or (n >= 0x2000 and n <= 0x206F) or (n >= 0x20A0 and n <= 0x20CF) or (n >= 0x2190 and n <= 0x2BFF) or (n >= 0x3000 and n <= 0x3004) or (n >= 0x3008 and n <= 0x3020) or n == 0x3030 or n == 0x30FB or (n >= 0xFF01 and n <= 0xFF0F) or (n >= 0xFF1A and n <= 0xFF20) or (n >= 0xFF3B and n <= 0xFF40) or (n >= 0xFF5B and n <= 0xFF65) or n >= 0x1F000 and n <= 0x1FAFF
+
+fn is_punct(c: String) -> Bool = is_ascii_punct(c) or is_wide_punct(string.to_codepoint(c) ?? 0)
 
 /// A letter, a digit or `_`, in any script.
 fn is_word(c: String) -> Bool = match string.to_codepoint(c) {
@@ -34,5 +52,21 @@ fn run_len(cs: List[String], i: Int, to: Int, c: String) -> Int = {
 }
 
 fn slice(cs: List[String], from: Int, to: Int) -> String = list.slice(cs, from, to) |> list.join("")
+
+/// Whether word stands at i.
+fn has_at(cs: List[String], i: Int, to: Int, word: String) -> Bool = i + string.len(word) <= to and slice(
+  cs,
+  i,
+  i + string.len(word),
+) == word
+
+/// Where word next stands, from i on.
+fn find_at(cs: List[String], i: Int, to: Int, word: String) -> Int? = {
+  var j = i
+  while j < to and not has_at(cs, j, to, word) {
+    j = j + 1
+  }
+  if j < to then some(j) else none
+}
 
 fn all_are(s: String, c: String) -> Bool = list.all(string.to_list(s), (x) => x == c)

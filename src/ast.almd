@@ -1,12 +1,18 @@
 // ast — what a Markdown document is after parsing, before it is HTML.
+//
+// A block keeps its text as written. The text becomes Inline nodes when it is
+// rendered, because a link may refer to a definition further down.
 type Inline =
   | Text(String)
   | Code(String)
   | Strong(List[Inline])
   | Em(List[Inline])
   | Strike(List[Inline])
-  | Link(String, List[Inline])
-  | Image(String, String)
+  | Link { href: String, title: String, inner: List[Inline] }
+  | Image { src: String, title: String, alt: String }
+  | Emoji { name: String, glyph: String }
+  | Math { tex: String, display: Bool }
+  | Note(String)
   | Tag(String)
   | Break
 
@@ -15,27 +21,64 @@ type Align = | Start | Center | End | Unset
 type Item = { checked: Bool?, blocks: List[Block] }
 
 type Block =
-  | Heading(Int, List[Inline])
-  | Para(List[Inline])
+  | Heading(Int, String)
+  | Para(String)
   | Fence(String, String)
   | Quote(List[Block])
   | Alert(String, List[Block])
   | Listing { ordered: Bool, start: Int, tight: Bool, items: List[Item] }
-  | Table { aligns: List[Align], head: List[List[Inline]], rows: List[List[List[Inline]]] }
-  | TagLine(List[Inline])
+  | Table { aligns: List[Align], head: List[String], rows: List[List[String]] }
+  | Html(String)
   | Rule
+  | LinkDef { label: String, dest: Dest }
+  | NoteDef(String, List[Block])
 
-/// The text a reader sees, without markup: heading slugs and the page title.
-fn plain(nodes: List[Inline]) -> String = nodes |> list.map(plain_one) |> list.join("")
+type Dest = { href: String, title: String }
 
-local fn plain_one(node: Inline) -> String = match node {
+/// What the definitions of a document give to the text that refers to them.
+type Refs = { links: Map[String, Dest], notes: Map[String, List[Block]] }
+
+/// Every definition, wherever it stands. The first one of a label wins.
+fn refs(blocks: List[Block]) -> Refs = list.fold(
+  blocks,
+  Refs { links: [:], notes: [:] },
+  (found, b) => match b {
+    LinkDef { label, dest } => if map.contains(found.links, label) then found
+    else { ...found, links: map.set(found.links, label, dest) },
+    NoteDef(label, inner) => {
+      let deeper = join(found, refs(inner))
+      if map.contains(deeper.notes, label) then deeper
+      else { ...deeper, notes: map.set(deeper.notes, label, inner) }
+    },
+    Quote(inner) => join(found, refs(inner)),
+    Alert(_, inner) => join(found, refs(inner)),
+    Listing { items, .. } => list.fold(items, found, (acc, it) => join(acc, refs(it.blocks))),
+    _ => found,
+  },
+)
+
+local fn join(a: Refs, b: Refs) -> Refs = Refs {
+  links: map.merge(b.links, a.links),
+  notes: map.merge(b.notes, a.notes),
+}
+
+/// The text a reader sees, without markup: the page title and an image's alt.
+fn plain(nodes: List[Inline]) -> String = flatten(nodes, (_, glyph) => glyph)
+
+/// The text a heading's anchor is made from: an emoji counts as its name.
+fn anchor_text(nodes: List[Inline]) -> String = flatten(nodes, (name, _) => name)
+
+local fn flatten(nodes: List[Inline], emoji: (String, String) -> String) -> String = nodes |> list.map((node) => match node {
   Text(s) => s,
   Code(s) => s,
-  Strong(xs) => plain(xs),
-  Em(xs) => plain(xs),
-  Strike(xs) => plain(xs),
-  Link(_, xs) => plain(xs),
-  Image(_, alt) => alt,
+  Strong(xs) => flatten(xs, emoji),
+  Em(xs) => flatten(xs, emoji),
+  Strike(xs) => flatten(xs, emoji),
+  Link { inner, .. } => flatten(inner, emoji),
+  Image { alt, .. } => alt,
+  Emoji { name, glyph } => emoji(name, glyph),
+  Math { tex, .. } => tex,
+  Note(_) => "",
   Tag(_) => "",
   Break => " ",
-}
+}) |> list.join("")

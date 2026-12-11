@@ -25,7 +25,7 @@ fn from_url(target: String) -> String! = {
   let decoded = url.decode_component(raw)!
   let relative = string.split(decoded, "/") |> list.filter((c) => c != "") |> list.join("/")
   let _ = path.join_within("/", if relative == "" then "." else relative) |> result.map_err((_) => "ルートの外は開けません")!
-  guard is_open(relative) else err("隠しファイルは Markdown だけを開けます")
+  guard is_open(relative) else err("隠しファイルは Markdown と画像だけを開けます")
   relative
 }
 
@@ -34,6 +34,21 @@ fn is_markdown(file: String) -> Bool = {
   ext == "md" or ext == "markdown" or ext == ".md" or ext == ".markdown"
 }
 
-// `.env`, `.git/config` and the like stay closed: only Markdown is shown from
-// a hidden file or directory.
-fn is_open(relative: String) -> Bool = is_markdown(relative) or not (string.split(relative, "/") |> list.any((c) => string.starts_with(c, ".")))
+local fn is_image(file: String) -> Bool = list.contains(
+  [
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "svg"
+  ],
+  string.to_lower(path.extension(file) ?? "") |> string.replace(".", ""),
+)
+
+// `.env`, `.git/config` and the like stay closed: from a hidden file or
+// directory only Markdown and its images are shown.
+fn is_open(relative: String) -> Bool = is_markdown(relative) or is_image(relative) or not (string.split(
+  relative,
+  "/",
+) |> list.any((c) => string.starts_with(c, ".")))

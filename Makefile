@@ -10,14 +10,15 @@ build:
 test: build
 	almide check
 	almide test
-	spec/links.sh bin/mdv
+	spec/server.sh bin/mdv
 
 # An install under another PREFIX reads its files with MDV_ASSETS=$(SHARE).
 install: build
-	mkdir -p $(PREFIX)/bin $(SHARE)/vendor
+	mkdir -p $(PREFIX)/bin $(SHARE)/vendor/fonts
 	install -m 755 bin/mdv $(PREFIX)/bin/mdv
-	install -m 644 assets/style.css assets/app.js $(SHARE)/
-	install -m 644 assets/vendor/* $(SHARE)/vendor/
+	install -m 644 assets/*.css assets/*.js $(SHARE)/
+	install -m 644 assets/vendor/*.* assets/vendor/LICENSE-* $(SHARE)/vendor/
+	install -m 644 assets/vendor/fonts/* $(SHARE)/vendor/fonts/
 
 uninstall:
 	rm -f $(PREFIX)/bin/mdv

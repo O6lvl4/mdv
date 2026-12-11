@@ -1,0 +1,318 @@
+// tag — the HTML a document may use.
+//
+// A tag is read by CommonMark's grammar and written again from its parts:
+// a name of TAGS, with the attributes of ATTRS. Nothing else of it survives,
+// so no handler, style, frame or form reaches the page. A tag that is not in
+// TAGS is shown as the text it is, which also keeps a <placeholder> readable.
+import html
+import self.chars
+import self.entity
+
+let TAGS = [
+  "a",
+  "abbr",
+  "b",
+  "bdo",
+  "blockquote",
+  "br",
+  "caption",
+  "center",
+  "cite",
+  "code",
+  "dd",
+  "del",
+  "details",
+  "dfn",
+  "div",
+  "dl",
+  "dt",
+  "em",
+  "figcaption",
+  "figure",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "i",
+  "img",
+  "ins",
+  "kbd",
+  "li",
+  "mark",
+  "ol",
+  "p",
+  "picture",
+  "pre",
+  "q",
+  "rp",
+  "rt",
+  "ruby",
+  "s",
+  "samp",
+  "small",
+  "source",
+  "span",
+  "strike",
+  "strong",
+  "sub",
+  "summary",
+  "sup",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "time",
+  "tr",
+  "tt",
+  "u",
+  "ul",
+  "var",
+  "wbr"
+]
+
+let ATTRS = [
+  "align",
+  "alt",
+  "colspan",
+  "datetime",
+  "dir",
+  "height",
+  "id",
+  "lang",
+  "media",
+  "open",
+  "reversed",
+  "rowspan",
+  "start",
+  "title",
+  "type",
+  "valign",
+  "width"
+]
+
+let VOID = ["br", "hr", "img", "source", "wbr"]
+
+// The names that start an HTML block wherever they begin a line.
+let BLOCKS = [
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "body",
+  "caption",
+  "center",
+  "col",
+  "colgroup",
+  "dd",
+  "details",
+  "dialog",
+  "dir",
+  "div",
+  "dl",
+  "dt",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "head",
+  "header",
+  "hr",
+  "html",
+  "iframe",
+  "legend",
+  "li",
+  "link",
+  "main",
+  "menu",
+  "nav",
+  "ol",
+  "optgroup",
+  "option",
+  "p",
+  "section",
+  "summary",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "title",
+  "tr",
+  "ul"
+]
+
+/// A tag, or a comment and the like when name is "".
+type Found = { name: String, closing: Bool, attrs: List[(String, String)], next: Int }
+
+local fn is_name_char(c: String) -> Bool = chars.is_ascii_alnum(c) or c == "-"
+
+local fn while_at(cs: List[String], from: Int, to: Int, f: (String) -> Bool) -> Int = {
+  var j = from
+  while j < to and f(chars.at(cs, j)) {
+    j = j + 1
+  }
+  j
+}
+
+/// The tag or comment that starts at the `<` at i.
+fn read(cs: List[String], i: Int, to: Int) -> Found? = match chars.at(cs, i + 1) {
+  "!" => {
+    let hidden = if chars.has_at(cs, i, to, "<!--") then after(cs, i + 2, to, "-->")
+    else if chars.has_at(cs, i, to, "<![CDATA[") then after(cs, i, to, "]]>")
+    else if string.is_alpha(chars.at(cs, i + 2)) then after(cs, i, to, ">")
+    else none
+    option.map(hidden, (next) => Found { name: "", closing: false, attrs: [], next: next })
+  },
+  "?" => after(cs, i + 2, to, "?>") |> option.map((next) => Found { name: "", closing: false, attrs: [], next: next }),
+  "/" => {
+    let end = while_at(cs, i + 2, to, is_name_char)
+    let close = chars.skip_space(cs, end, to)
+    if end > i + 2 and close < to and chars.at(cs, close) == ">" then some(Found {
+      name: string.to_lower(chars.slice(cs, i + 2, end)),
+      closing: true,
+      attrs: [],
+      next: close + 1,
+    })
+    else none
+  },
+  c => if chars.is_ascii_alnum(c) and not string.is_digit(c) then opening(cs, i, to)
+  else none,
+}
+
+local fn after(cs: List[String], from: Int, to: Int, word: String) -> Int? = chars.find_at(
+  cs,
+  from,
+  to,
+  word,
+) |> option.map((j) => j + string.len(word))
+
+local fn opening(cs: List[String], i: Int, to: Int) -> Found? = {
+  let end = while_at(cs, i + 1, to, is_name_char)
+  var attrs: List[(String, String)] = []
+  var j = end
+  var going = true
+  while going {
+    let start = chars.skip_space(cs, j, to)
+    let stop = while_at(cs, start, to, (c) => is_name_char(c) or c == "_" or c == ":" or c == ".")
+    if start == j or stop == start then {
+      j = start
+      going = false
+    } else match value(cs, stop, to) {
+      some(v) => {
+        list.push(attrs, (string.to_lower(chars.slice(cs, start, stop)), v.0))
+        j = v.1
+      },
+      none => {
+        j = to
+        going = false
+      },
+    }
+  }
+  let close = if chars.at(cs, j) == "/" then j + 1 else j
+  if close < to and chars.at(cs, close) == ">" then some(Found {
+    name: string.to_lower(chars.slice(cs, i + 1, end)),
+    closing: false,
+    attrs: attrs,
+    next: close + 1,
+  })
+  else none
+}
+
+// The value after an attribute's name, "" when it has none, and what follows it.
+local fn value(cs: List[String], from: Int, to: Int) -> (String, Int)? = {
+  let eq = chars.skip_space(cs, from, to)
+  if chars.at(cs, eq) != "=" or eq >= to then some(("", from))
+  else {
+    let start = chars.skip_space(cs, eq + 1, to)
+    let quote = chars.at(cs, start)
+    if quote == "\"" or quote == "'" then chars.find_at(cs, start + 1, to, quote) |> option.map((end) => (chars.slice(cs, start + 1, end), end + 1))
+    else {
+      let end = while_at(
+        cs,
+        start,
+        to,
+        (c) => not chars.is_space(c) and not list.contains(
+          [
+            "\"",
+            "'",
+            "=",
+            "<",
+            ">",
+            "`"
+          ],
+          c,
+        ),
+      )
+      if end > start then some((chars.slice(cs, start, end), end))
+      else none
+    }
+  }
+}
+
+/// The tag as the page gets it, or none when it is not one a document may use.
+fn clean(t: Found) -> String? =
+  if t.name == "" then some("")
+  else if not list.contains(TAGS, t.name) then none
+  else if t.closing then some(if list.contains(VOID, t.name) then ""
+  else "</${t.name}>")
+  else some("<" + list.join(
+    [
+      t.name
+    ] + list.filter_map(t.attrs, (a) => attr(t.name, a)),
+    " ",
+  ) + ">")
+
+local fn attr(tag: String, pair: (String, String)) -> String? = {
+  let (name, text) = pair
+  // Decoded first: `java&#115;cript:` is a scheme too.
+  let decoded = entity.decode(text)
+  let is_url = (tag == "a" and name == "href") or (tag == "img" and name == "src") or (tag == "source" and name == "srcset") or (tag == "img" and name == "srcset")
+  if is_url then some(html.to_string(html.url_attr(name, decoded)))
+  else if list.contains(ATTRS, name) or (tag == "a" and name == "name") then some(html.to_string(html.attr(name, decoded)))
+  else none
+}
+
+/// A piece of HTML with every tag cleaned and everything else as text.
+fn fragment(text: String) -> SafeHtml = {
+  let cs = string.to_list(text)
+  let to = list.len(cs)
+  var out = ""
+  var buf = ""
+  var i = 0
+  while i < to {
+    let found = if chars.at(cs, i) == "<" then read(cs, i, to)
+    else none
+    let cleaned = option.flat_map(found, clean)
+    match cleaned {
+      some(s) => {
+        string.push(out, escaped(buf) + s)
+        buf = ""
+        i = option.map(found, (t) => t.next) ?? (i + 1)
+      },
+      none => {
+        string.push(buf, chars.at(cs, i))
+        i = i + 1
+      },
+    }
+  }
+  html.raw(out + escaped(buf))
+}
+
+// HTML text as text: `&amp;` in the source is already an entity and stays one.
+local fn escaped(s: String) -> String = html.to_string(html.escape(s)) |> string.replace(
+  "&amp;",
+  "&",
+)

@@ -2,11 +2,15 @@
 //
 // Text reaches the page through html.escape, and a URL through html.url_attr,
 // which keeps http, https, mailto and relative ones. html.raw wraps the tags
-// written in this file and in inline.TAGS, never a string from the document.
+// written in this file and what tag.clean has written, never a string from
+// the document.
 import html
-import self.ast.{Align, Block, Inline, Item, Start, Center, End, Unset, Heading, Para, Fence, Quote, Alert, Listing, Table, TagLine, Rule, Text, Code, Strong, Em, Strike, Link, Image, Tag, Break}
+import regex
+import self.ast.{Align, Block, Inline, Item, Refs, Start, Center, End, Unset, Heading, Para, Fence, Quote, Alert, Listing, Table, Html, Rule, LinkDef, NoteDef, Text, Code, Strong, Em, Strike, Link, Image, Emoji, Math, Note, Tag, Break}
 import self.ast
 import self.chars
+import self.inline
+import self.tag
 
 type Section = { level: Int, id: String, title: String }
 
@@ -14,30 +18,31 @@ type Document = { title: String?, sections: List[Section], body: SafeHtml }
 
 fn cat(parts: List[SafeHtml]) -> SafeHtml = html.raw(parts |> list.map(html.to_string) |> list.join(""))
 
-local fn wrap(tag: String, inner: SafeHtml) -> SafeHtml = cat([html.raw("<${tag}>"), inner, html.raw("</${tag}>")])
+local fn wrap(name: String, inner: SafeHtml) -> SafeHtml = cat([html.raw("<${name}>"), inner, html.raw("</${name}>")])
 
 fn document(blocks: List[Block]) -> Document = {
+  let refs = ast.refs(blocks)
   var seen: Map[String, Int] = [:]
   var sections: List[Section] = []
   var parts: List[SafeHtml] = []
   for b in blocks {
     match b {
       Heading(level, text) => {
-        let title = ast.plain(text)
-        let base = slug(title)
+        let nodes = inline.parse(text, refs)
+        let base = slug(ast.anchor_text(nodes))
         let used = map.get(seen, base) ?? 0
         seen = map.set(seen, base, used + 1)
         let id = if used == 0 then base else "${base}-${used}"
-        list.push(sections, Section { level: level, id: id, title: title })
-        list.push(parts, heading(level, id, text))
+        list.push(sections, Section { level: level, id: id, title: ast.plain(nodes) })
+        list.push(parts, heading(level, id, nodes))
       },
-      _ => list.push(parts, block(b)),
+      _ => list.push(parts, block(b, refs)),
     }
   }
   Document {
     title: list.find(sections, (s) => s.level == 1) |> option.map((s) => s.title),
     sections: sections,
-    body: cat(parts),
+    body: with_notes(cat(parts), refs),
   }
 }
 
@@ -57,33 +62,68 @@ local fn heading(level: Int, id: String, text: List[Inline]) -> SafeHtml = cat([
   html.raw("</h${level}>\n")
 ])
 
-local fn block(b: Block) -> SafeHtml = match b {
-  Heading(level, text) => wrap("h${level}", inlines(text)),
-  Para(text) => cat([wrap("p", inlines(text)), html.raw("\n")]),
+local fn all(xs: List[Block], refs: Refs) -> SafeHtml = cat(list.map(xs, (b) => block(b, refs)))
+
+local fn block(b: Block, refs: Refs) -> SafeHtml = match b {
+  Heading(level, text) => cat([wrap("h${level}", inlines(inline.parse(text, refs))), html.raw("\n")]),
+  Para(text) => cat([wrap("p", inlines(inline.parse(text, refs))), html.raw("\n")]),
   Fence(lang, body) => fence(lang, body),
-  Quote(xs) => wrap("blockquote", cat(list.map(xs, block))),
-  Alert(kind, xs) => alert(kind, xs),
-  Listing { ordered, start, tight, items } => listing(ordered, start, tight, items),
-  Table { aligns, head, rows } => table(aligns, head, rows),
-  TagLine(text) => cat([inlines(text), html.raw("\n")]),
+  Quote(xs) => cat([wrap("blockquote", all(xs, refs)), html.raw("\n")]),
+  Alert(kind, xs) => alert(kind, all(xs, refs)),
+  Listing { ordered, start, tight, items } => listing(
+    ordered,
+    start,
+    list.map(items, (it) => item(it, tight, refs)),
+  ),
+  Table { aligns, head, rows } => table(aligns, head, rows, refs),
+  Html(text) => cat([tag.fragment(text), html.raw("\n")]),
   Rule => html.raw("<hr>\n"),
+  LinkDef { .. } => html.empty(),
+  NoteDef(_, _) => html.empty(),
 }
 
-local fn fence(lang: String, body: String) -> SafeHtml =
-  if lang == "mermaid" then cat([
-    html.raw("<figure class=\"diagram\"><pre class=\"mermaid\">"),
-    html.escape(body),
-    html.raw("</pre></figure>\n")
-  ])
-  else cat([
-    html.raw("<pre><code "),
-    html.attr("class", if lang == "" then "nohighlight" else "language-${lang}"),
+// ── Code, diagrams, math ──
+local fn fence(lang: String, body: String) -> SafeHtml = match lang {
+  "mermaid" => figure("<pre class=\"mermaid\">", body),
+  "geojson" => figure("<pre data-figure=\"map\">", body),
+  "topojson" => figure("<pre data-figure=\"map\">", body),
+  "stl" => figure("<pre data-figure=\"stl\">", body),
+  "math" => formula(body, true),
+  _ => cat([
+    html.raw("<pre><code"),
+    if lang == "" then html.empty()
+    else cat([html.raw(" "), html.attr("class", "language-${lang}")]),
     html.raw(">"),
-    html.escape(body),
+    html.escape(if body == "" then "" else body + "\n"),
     html.raw("</code></pre>\n")
-  ])
+  ]),
+}
 
-local fn alert(kind: String, xs: List[Block]) -> SafeHtml = {
+// The page's script draws it from this text.
+local fn figure(open: String, body: String) -> SafeHtml = cat([html.raw("<div class=\"figure\">" + open), html.escape(body), html.raw("</pre></div>\n")])
+
+// The page's script draws it; without the script the TeX is what is read.
+local fn formula(tex: String, display: Bool) -> SafeHtml = cat([
+  html.raw(if display then "<span class=\"math\" data-display=\"true\">" else "<span class=\"math\">"),
+  html.escape(tex),
+  html.raw("</span>")
+])
+
+// GitHub shows the color a code span names.
+let COLOR = regex.new("^(#[0-9a-fA-F]{6}|rgb\\( ?[0-9]{1,3}, ?[0-9]{1,3}, ?[0-9]{1,3} ?\\)|hsl\\( ?[0-9]{1,3}, ?[0-9]{1,3}%, ?[0-9]{1,3}% ?\\))$")
+
+local fn code(s: String) -> SafeHtml =
+  if regex.is_match(COLOR, s) then wrap(
+    "code",
+    cat([
+      html.escape(s),
+      html.raw("<span class=\"chip\" style=\"background:${s}\"></span>")
+    ]),
+  )
+  else wrap("code", html.escape(s))
+
+// ── Containers ──
+local fn alert(kind: String, inner: SafeHtml) -> SafeHtml = {
   let title = match kind {
     "note" => "注記",
     "tip" => "ヒント",
@@ -95,68 +135,148 @@ local fn alert(kind: String, xs: List[Block]) -> SafeHtml = {
     html.raw("<div "),
     html.attr("class", "alert ${kind}"),
     html.raw("><p class=\"alert-title\">${title}</p>"),
-    cat(list.map(xs, block)),
+    inner,
     html.raw("</div>\n")
   ])
 }
 
-local fn listing(ordered: Bool, start: Int, tight: Bool, items: List[Item]) -> SafeHtml = {
-  let tag = if ordered then "ol" else "ul"
-  let open = if ordered and start != 1 then "<ol start=\"${start}\">" else "<${tag}>"
-  cat([
-    html.raw(open),
-    cat(list.map(items, (it) => item(it, tight))),
-    html.raw("</${tag}>\n")
-  ])
+local fn listing(ordered: Bool, start: Int, items: List[SafeHtml]) -> SafeHtml = {
+  let name = if ordered then "ol" else "ul"
+  let open = if ordered and start != 1 then "<ol start=\"${start}\">" else "<${name}>"
+  cat([html.raw(open + "\n"), cat(items), html.raw("</${name}>\n")])
 }
 
-local fn item(it: Item, tight: Bool) -> SafeHtml = {
+local fn item(it: Item, tight: Bool, refs: Refs) -> SafeHtml = {
   let body = it.blocks |> list.map((b) => match b {
-    Para(text) => if tight then inlines(text) else block(b),
-    _ => block(b),
+    Para(text) => if tight then inlines(inline.parse(text, refs)) else block(b, refs),
+    _ => block(b, refs),
   })
   let open = match it.checked {
     none => "<li>",
     some(true) => "<li class=\"task\"><input type=\"checkbox\" checked disabled> ",
     some(false) => "<li class=\"task\"><input type=\"checkbox\" disabled> ",
   }
-  cat([html.raw(open), cat(body), html.raw("</li>")])
+  cat([html.raw(open), cat(body), html.raw("</li>\n")])
 }
 
-local fn table(aligns: List[Align], head: List[List[Inline]], rows: List[List[List[Inline]]]) -> SafeHtml = cat([
+local fn table(aligns: List[Align], head: List[String], rows: List[List[String]], refs: Refs) -> SafeHtml = cat([
   html.raw("<div class=\"table\"><table><thead>"),
-  row("th", aligns, head),
+  row("th", aligns, head, refs),
   html.raw("</thead><tbody>"),
-  cat(list.map(rows, (r) => row("td", aligns, r))),
+  cat(list.map(rows, (r) => row("td", aligns, r, refs))),
   html.raw("</tbody></table></div>\n")
 ])
 
-local fn row(tag: String, aligns: List[Align], cells: List[List[Inline]]) -> SafeHtml = wrap(
+local fn row(name: String, aligns: List[Align], cells: List[String], refs: Refs) -> SafeHtml = wrap(
   "tr",
   cat(list.zip_with(
     cells,
     aligns,
     (text, a) => {
       let open = match a {
-        Center => "<${tag} class=\"center\">",
-        End => "<${tag} class=\"end\">",
-        _ => "<${tag}>",
+        Center => "<${name} class=\"center\">",
+        End => "<${name} class=\"end\">",
+        _ => "<${name}>",
       }
-      cat([html.raw(open), inlines(text), html.raw("</${tag}>")])
+      cat([html.raw(open), inlines(inline.parse(text, refs)), html.raw("</${name}>")])
     },
   )),
 )
 
+// ── Text ──
 fn inlines(nodes: List[Inline]) -> SafeHtml = cat(list.map(nodes, one))
+
+local fn titled(title: String) -> SafeHtml = if title == "" then html.empty()
+else cat([html.raw(" "), html.attr("title", title)])
+
+// A space ends a URL for the browser, so `<my file.md>` is written with %20.
+local fn link_attr(name: String, url: String) -> SafeHtml = html.url_attr(
+  name,
+  string.replace(url, " ", "%20"),
+)
 
 local fn one(node: Inline) -> SafeHtml = match node {
   Text(s) => html.escape(s),
-  Code(s) => wrap("code", html.escape(s)),
+  Code(s) => code(s),
   Strong(xs) => wrap("strong", inlines(xs)),
   Em(xs) => wrap("em", inlines(xs)),
   Strike(xs) => wrap("del", inlines(xs)),
-  Link(href, xs) => cat([html.raw("<a "), html.url_attr("href", href), html.raw(">"), inlines(xs), html.raw("</a>")]),
-  Image(src, alt) => cat([html.raw("<img "), html.url_attr("src", src), html.raw(" "), html.attr("alt", alt), html.raw(" loading=\"lazy\">")]),
+  Link { href, title, inner } => cat([
+    html.raw("<a "),
+    link_attr("href", href),
+    titled(title),
+    html.raw(">"),
+    inlines(inner),
+    html.raw("</a>")
+  ]),
+  Image { src, title, alt } => cat([
+    html.raw("<img "),
+    link_attr("src", src),
+    html.raw(" "),
+    html.attr("alt", alt),
+    titled(title),
+    html.raw(" loading=\"lazy\">")
+  ]),
+  Emoji { glyph, .. } => html.raw(glyph),
+  Math { tex, display } => formula(tex, display),
+  Note(label) => html.raw("\u{0}" + label + "\u{0}"),
   Tag(t) => html.raw(t),
-  Break => html.raw("<br>"),
+  Break => html.raw("<br>\n"),
+}
+
+// ── Footnotes ──
+//
+// A reference is written as its label between two NULs, which no document
+// holds (block.parse replaces them), and numbered here in the order of the page.
+type Numbered = { body: SafeHtml, order: List[String], uses: Map[String, Int] }
+
+local fn number(marked: SafeHtml, order: List[String], uses: Map[String, Int]) -> Numbered = {
+  var parts: List[SafeHtml] = []
+  var known = order
+  var counts = uses
+  for (i, piece) in list.enumerate(string.split(html.to_string(marked), "\u{0}")) {
+    if i % 2 == 0 then list.push(parts, html.raw(piece))
+    else {
+      if not list.contains(known, piece) then list.push(known, piece) else ()
+      let n = (list.index_of(known, piece) ?? 0) + 1
+      let nth = (map.get(counts, piece) ?? 0) + 1
+      counts = map.set(counts, piece, nth)
+      list.push(
+        parts,
+        html.raw("<sup class=\"note-ref\"><a href=\"#fn-${n}\" id=\"${back_id(n, nth)}\">${n}</a></sup>"),
+      )
+    }
+  }
+  Numbered { body: cat(parts), order: known, uses: counts }
+}
+
+local fn back_id(n: Int, nth: Int) -> String = if nth == 1 then "fnref-${n}" else "fnref-${n}-${nth}"
+
+local fn with_notes(body: SafeHtml, refs: Refs) -> SafeHtml = {
+  let main = number(body, [], [:])
+  var order = main.order
+  var uses = main.uses
+  var notes: List[SafeHtml] = []
+  var i = 0
+  // A note may refer to another, which then joins the end of the list.
+  while i < list.len(order) {
+    let text = number(all(map.get(refs.notes, order[i]) ?? [], refs), order, uses)
+    order = text.order
+    uses = text.uses
+    list.push(notes, text.body)
+    i = i + 1
+  }
+  if list.is_empty(notes) then main.body
+  else {
+    let items = list.enumerate(notes) |> list.map(((k, text)) => {
+      let backs = list.range(1, (map.get(uses, order[k]) ?? 1) + 1) |> list.map((nth) => " <a class=\"note-back\" href=\"#${back_id(k + 1, nth)}\" aria-label=\"本文に戻る\">↩</a>")
+      cat([html.raw("<li id=\"fn-${k + 1}\">"), text, html.raw(list.join(backs, "") + "</li>\n")])
+    })
+    cat([
+      main.body,
+      html.raw("<section class=\"notes\" aria-label=\"脚注\"><ol>\n"),
+      cat(items),
+      html.raw("</ol></section>\n")
+    ])
+  }
 }

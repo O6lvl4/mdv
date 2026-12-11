@@ -1,12 +1,14 @@
-// block — lines into blocks: headings, lists, tables, quotes, code.
-import self.ast.{Align, Block, Item, Start, Center, End, Unset, Heading, Para, Fence, Quote, Alert, Listing, Table, TagLine, Rule}
+// block — lines into blocks: headings, lists, tables, quotes, code, HTML.
+import self.ast.{Align, Block, Item, Start, Center, End, Unset, Heading, Para, Fence, Quote, Alert, Listing, Table, Html, Rule, LinkDef, NoteDef}
 import self.chars
-import self.inline
+import self.link
+import self.tag
 
 /// A whole document. A leading `---` … `---` is front matter, shown as YAML.
 fn parse(text: String) -> List[Block] = {
-  let lines = text |> string.replace("\r\n", "\n") |> string.split("\n") |> list.map(untab)
-  if line_at(lines, 0) != "---" then blocks(lines)
+  let lines = text |> string.replace("\r\n", "\n") |> string.replace("\u{0}", "\u{fffd}") |> string.split("\n") |> list.map(untab)
+  let keyed = string.contains(line_at(lines, 1), ":") or string.starts_with(line_at(lines, 1), "#")
+  if string.trim_end(line_at(lines, 0)) != "---" or not keyed then blocks(lines)
   else match find_from(lines, 1, (l) => string.trim_end(l) == "---") {
     some(end) => [
       Fence("yaml", list.slice(lines, 1, end) |> list.join("\n"))
@@ -15,7 +17,10 @@ fn parse(text: String) -> List[Block] = {
   }
 }
 
-type Step = { block: Block, next: Int }
+/// What starts at a line, and the line after it.
+type Step = { blocks: List[Block], next: Int }
+
+local fn step(block: Block, next: Int) -> Step? = some(Step { blocks: [block], next: next })
 
 local fn line_at(lines: List[String], i: Int) -> String = list.get(lines, i) ?? ""
 
@@ -24,46 +29,93 @@ local fn find_from(lines: List[String], from: Int, f: (String) -> Bool) -> Int? 
   from,
 ) |> list.find_index(f) |> option.map((i) => i + from)
 
-// Leading tabs as four spaces, so indentation is counted one way.
+// A tab reaches the next multiple of four columns. Those before the text of a
+// line, and after a list or quote mark, become spaces: there they are layout.
 local fn untab(line: String) -> String =
   if not string.contains(line, "\t") then line
   else {
-    let lead = string.take_while(line, (c) => c == " " or c == "\t")
-    string.replace(lead, "\t", "    ") + string.drop(line, string.len(lead))
+    let cs = string.to_list(line)
+    var out = ""
+    var column = 0
+    var i = 0
+    var layout = true
+    while layout {
+      let c = chars.at(cs, i)
+      let gap = chars.at(cs, i + 1)
+      if c == " " or c == "\t" then {
+        let width = if c == "\t" then 4 - column % 4 else 1
+        string.push(out, string.repeat(" ", width))
+        column = column + width
+        i = i + 1
+      } else if (c == "-" or c == "+" or c == "*" or c == ">" or c == "." or c == ")" or string.is_digit(c)) and (gap == " " or gap == "\t" or string.is_digit(c)) then {
+        string.push(out, c)
+        column = column + 1
+        i = i + 1
+      } else {
+        layout = false
+      }
+    }
+    out + list.join(list.drop(cs, i), "")
   }
 
-fn indent_of(line: String) -> Int = string.len(line) - string.len(string.trim_start(line))
+// Only spaces: a full-width space that indents a Japanese paragraph is text.
+fn indent_of(line: String) -> Int = string.len(string.take_while(line, (c) => c == " "))
+
+local fn bare(line: String) -> String = string.drop(line, indent_of(line))
 
 local fn is_empty_line(line: String) -> Bool = string.trim(line) == ""
 
-local fn blocks(lines: List[String]) -> List[Block] = {
+local fn blocks(lines: List[String]) -> List[Block] = read(lines).blocks
+
+/// spaced is whether a blank line separates two of the blocks.
+type Read = { blocks: List[Block], spaced: Bool }
+
+local fn read(lines: List[String]) -> Read = {
   var out: List[Block] = []
+  var spaced = false
+  var blank = false
   var i = 0
   while i < list.len(lines) {
     if is_empty_line(line_at(lines, i)) then {
+      blank = true
       i = i + 1
     } else {
-      let step = next_block(lines, i)
-      list.push(out, step.block)
-      i = step.next
+      let found = next_block(lines, i)
+      spaced = spaced or (blank and not list.is_empty(out))
+      blank = false
+      out = out + found.blocks
+      i = found.next
     }
   }
-  out
+  Read { blocks: out, spaced: spaced }
 }
 
 local fn next_block(lines: List[String], i: Int) -> Step = fence(lines, i) ?? heading(lines, i) ?? rule(
   lines,
   i,
-) ?? quote(lines, i) ?? listing(lines, i) ?? table(lines, i) ?? tag_line(lines, i) ?? indented(
+) ?? quote(lines, i) ?? listing(lines, i) ?? html_block(lines, i, true) ?? math(
   lines,
   i,
-) ?? paragraph(lines, i)
+) ?? note(lines, i) ?? table(lines, i) ?? indented(lines, i) ?? paragraph(lines, i)
 
-// ── Fenced and indented code ──
+// Whether the last line of these belongs to a paragraph, which a plain line
+// below would continue even outside the quote or list.
+local fn ends_open(lines: List[String]) -> Bool = not is_empty_line(list.last(lines) ?? "") and open_paragraph(blocks(lines))
+
+local fn open_paragraph(xs: List[Block]) -> Bool = match list.last(xs) {
+  some(Para(_)) => true,
+  some(Quote(inner)) => open_paragraph(inner),
+  some(Alert(_, inner)) => open_paragraph(inner),
+  some(NoteDef(_, inner)) => open_paragraph(inner),
+  some(Listing { items, .. }) => open_paragraph(option.map(list.last(items), (it) => it.blocks) ?? []),
+  _ => false,
+}
+
+// ── Code ──
 type Opener = { mark: String, len: Int, info: String }
 
 local fn opener(line: String) -> Opener? = {
-  let body = string.trim_start(line)
+  let body = bare(line)
   let mark = string.first(body) ?? ""
   let len = string.len(string.take_while(body, (c) => c == mark))
   let info = string.trim(string.drop(body, len))
@@ -86,17 +138,33 @@ local fn fence(lines: List[String], i: Int) -> Step? = {
   let end = find_from(lines, i + 1, (l) => closes(l, o)) ?? list.len(lines)
   let shift = indent_of(line_at(lines, i))
   let body = list.slice(lines, i + 1, end) |> list.map((l) => string.drop(l, int.min(shift, indent_of(l))))
-  let lang = list.first(string.split(o.info, " ")) ?? ""
-  some(Step { block: Fence(lang, list.join(body, "\n")), next: end + 1 })
+  let lang = list.first(string.split(link.unescape(o.info), " ")) ?? ""
+  step(Fence(lang, list.join(body, "\n")), end + 1)
 }
 
-local fn indented(lines: List[String], i: Int) -> Step? = {
-  let inside = (l: String) => is_empty_line(l) or indent_of(l) >= 4
+local fn indented(lines: List[String], i: Int) -> Step? =
   if indent_of(line_at(lines, i)) < 4 then none
   else {
-    let end = find_from(lines, i, (l) => not inside(l)) ?? list.len(lines)
-    let body = list.slice(lines, i, end) |> list.map((l) => string.drop(l, 4)) |> list.join("\n")
-    some(Step { block: Fence("", string.trim_end(body)), next: end })
+    let end = find_from(lines, i, (l) => not is_empty_line(l) and indent_of(l) < 4) ?? list.len(lines)
+    let body = list.slice(lines, i, end) |> list.map((l) => string.drop(l, 4))
+    let last = list.len(body) - list.len(list.take_while(list.reverse(body), is_empty_line))
+    step(Fence("", list.take(body, last) |> list.join("\n")), end)
+  }
+
+// `$$` on a line of its own, or a formula between two on one line.
+local fn math(lines: List[String], i: Int) -> Step? = {
+  let first = string.trim(line_at(lines, i))
+  if not string.starts_with(first, "$$") or indent_of(line_at(lines, i)) > 3 then none
+  else if string.len(first) > 4 and string.ends_with(first, "$$") then step(
+    Fence("math", string.slice(first, 2, string.len(first) - 2)),
+    i + 1,
+  )
+  else if string.contains(string.drop(first, 2), "$$") then none
+  else {
+    let end = find_from(lines, i + 1, (l) => string.ends_with(string.trim(l), "$$"))!
+    let last = string.trim(line_at(lines, end))
+    let body = [string.drop(first, 2)] + list.slice(lines, i + 1, end) + [string.drop_end(last, 2)]
+    step(Fence("math", string.trim(list.join(body, "\n"))), end + 1)
   }
 }
 
@@ -105,58 +173,70 @@ local fn heading(lines: List[String], i: Int) -> Step? = {
   let line = string.trim(line_at(lines, i))
   let level = string.len(string.take_while(line, (c) => c == "#"))
   let rest = string.drop(line, level)
-  let fits = level >= 1 and level <= 6 and (rest == "" or string.starts_with(rest, " ")) and indent_of(line_at(lines, i)) <= 3
+  let text = string.trim(rest)
+  let fits = level >= 1 and level <= 6 and (rest == "" or string.starts_with(rest, " ") or string.starts_with(
+    rest,
+    "\t",
+  )) and indent_of(line_at(lines, i)) <= 3
   if not fits then none
   else {
-    let bare = string.trim_end(drop_end_while(string.trim(rest), "#"))
-    let closed = bare == "" or string.ends_with(drop_end_while(string.trim(rest), "#"), " ")
-    some(Step {
-      block: Heading(level, inline.parse(if closed then bare else string.trim(rest))),
-      next: i + 1,
-    })
+    let cut = drop_end_while(text, "#")
+    step(
+      Heading(level, if cut == "" or string.ends_with(cut, " ") then string.trim_end(cut) else text),
+      i + 1,
+    )
   }
 }
 
 local fn drop_end_while(s: String, c: String) -> String =
-  if c != "" and string.ends_with(s, c) then drop_end_while(string.drop_end(s, 1), c) else s
+  if string.ends_with(s, c) then drop_end_while(string.drop_end(s, 1), c) else s
 
 local fn is_rule(line: String) -> Bool = {
   let body = string.replace(string.trim(line), " ", "")
   let mark = string.first(body) ?? ""
-  string.len(body) >= 3 and indent_of(line) <= 3 and (mark == "-" or mark == "*" or mark == "_") and chars.all_are(
+  string.len(body) >= 3 and indent_of(line) <= 3 and list.contains(["-", "*", "_"], mark) and chars.all_are(
     body,
     mark,
   )
 }
 
 local fn rule(lines: List[String], i: Int) -> Step? =
-  if is_rule(line_at(lines, i)) then some(Step { block: Rule, next: i + 1 })
-  else none
+  if is_rule(line_at(lines, i)) then step(Rule, i + 1) else none
 
 // ── Quotes and alerts ──
-local fn is_quote(line: String) -> Bool = string.starts_with(string.trim_start(line), ">") and indent_of(line) <= 3
+local fn is_quote(line: String) -> Bool = string.starts_with(bare(line), ">") and indent_of(line) <= 3
 
-local fn unquote(line: String) -> String =
-  if not is_quote(line) then line
-  else {
-    let body = string.drop(string.trim_start(line), 1)
-    string.strip_prefix(body, " ") ?? body
-  }
+local fn unquote(line: String) -> String = {
+  let body = string.drop(bare(line), 1)
+  string.strip_prefix(body, " ") ?? body
+}
 
 local fn quote(lines: List[String], i: Int) -> Step? = {
-  if not is_quote(line_at(lines, i)) then none
-  else {
-    // A plain line right after a quoted one continues its paragraph.
-    let ends = (l: String) => is_empty_line(l) or (not is_quote(l) and starts_block(l))
-    let end = find_from(lines, i, ends) ?? list.len(lines)
-    let body = list.slice(lines, i, end) |> list.map(unquote)
-    let block = match alert_kind(line_at(body, 0)) {
-      some(kind) => Alert(kind, blocks(list.drop(body, 1))),
-      none => Quote(blocks(body)),
+  var body: List[String] = []
+  var j = i
+  var going = true
+  while j < list.len(lines) and going {
+    let line = line_at(lines, j)
+    if is_quote(line) then {
+      list.push(body, unquote(line))
+      j = j + 1
+    } else if not list.is_empty(body) and not is_empty_line(line) and not starts_block(line) and ends_open(body) then {
+      list.push(body, lazy(line))
+      j = j + 1
+    } else {
+      going = false
     }
-    some(Step { block: block, next: end })
+  }
+  if list.is_empty(body) then none
+  else match alert_kind(line_at(body, 0)) {
+    some(kind) => step(Alert(kind, blocks(list.drop(body, 1))), j),
+    none => step(Quote(blocks(body)), j),
   }
 }
+
+// A line that continues a paragraph from outside its container is text,
+// even when it looks like the underline of a heading.
+local fn lazy(line: String) -> String = if underline(line) == none then line else "\\" + bare(line)
 
 local fn alert_kind(line: String) -> String? = match string.to_upper(string.trim(line)) {
   "[!NOTE]" => some("note"),
@@ -173,74 +253,62 @@ local fn alert_kind(line: String) -> String? = match string.to_upper(string.trim
 type Marker = { kind: String, start: Int, body: Int, rest: String }
 
 local fn marker(line: String) -> Marker? = {
-  let lead = indent_of(line)
-  let text = string.trim_start(line)
+  let text = bare(line)
   let digits = string.take_while(text, (c) => c >= "0" and c <= "9")
   let width = string.len(digits) + 1
   let kind = string.get(text, string.len(digits)) ?? ""
   let numbered = digits != "" and string.len(digits) <= 9 and (kind == "." or kind == ")")
-  let bulleted = digits == "" and (kind == "-" or kind == "*" or kind == "+")
+  let bulleted = digits == "" and list.contains(["-", "*", "+"], kind)
   let after = string.drop(text, width)
   let spaces = indent_of(after)
   if not (numbered or bulleted) or is_rule(line) or not (after == "" or spaces > 0) then none
   else {
-    let gap = if spaces >= 1 and spaces <= 4 then spaces else 1
+    let gap = if spaces >= 1 and spaces <= 4 and not is_empty_line(after) then spaces else 1
     some(Marker {
       kind: kind,
       start: int.parse(digits) ?? 1,
-      body: lead + width + gap,
+      body: indent_of(line) + width + gap,
       rest: string.drop(after, gap),
     })
   }
 }
 
-type Parsed = { item: Item, next: Int, loose: Bool }
-
 local fn listing(lines: List[String], i: Int) -> Step? = {
   let first = marker(line_at(lines, i))!
-  if indent_of(line_at(lines, i)) > 3 then none
-  else {
-    var items: List[Item] = []
-    var loose = false
-    var at = i
-    var going = true
-    while going {
-      match marker(line_at(lines, at)) {
-        some(m) => if m.kind != first.kind or indent_of(line_at(lines, at)) > 3 then {
-          going = false
-        } else {
-          let parsed = item(lines, at, m)
-          let resume = find_from(lines, parsed.next, (l) => not is_empty_line(l)) ?? list.len(lines)
-          let follows = match marker(line_at(lines, resume)) {
-            some(n) => n.kind == first.kind and indent_of(line_at(lines, resume)) <= 3,
-            none => false,
-          }
-          list.push(items, parsed.item)
-          loose = loose or parsed.loose or (follows and resume > parsed.next)
-          at = if follows then resume
-          else parsed.next
-          going = follows
-        },
-        none => {
-          going = false
-        },
-      }
-    }
-    some(Step {
-      block: Listing {
-        ordered: first.kind == "." or first.kind == ")",
-        start: first.start,
-        tight: not loose,
-        items: items,
-      },
-      next: at,
-    })
+  let follows = (line: String) => indent_of(line) <= 3 and match marker(line) {
+    some(m) => m.kind == first.kind,
+    none => false,
   }
+  var items: List[Item] = []
+  var loose = false
+  var at = i
+  var going = follows(line_at(lines, i))
+  while going {
+    let found = item(lines, at, marker(line_at(lines, at)) ?? first)
+    let resume = find_from(lines, found.next, (l) => not is_empty_line(l)) ?? list.len(lines)
+    going = follows(line_at(lines, resume))
+    loose = loose or found.spaced or (going and resume > found.next)
+    at = if going then resume
+    else found.next
+    list.push(items, found.item)
+  }
+  if list.is_empty(items) then none
+  else step(
+    Listing {
+      ordered: first.kind == "." or first.kind == ")",
+      start: first.start,
+      tight: not loose,
+      items: items,
+    },
+    at,
+  )
 }
+
+type ReadItem = { item: Item, next: Int, spaced: Bool }
 
 // One item: its first line, the lines indented to its text, and the plain
 // lines that continue its last paragraph.
-local fn item(lines: List[String], i: Int, m: Marker) -> Parsed = {
+local fn item(lines: List[String], i: Int, m: Marker) -> ReadItem = {
   var body: List[String] = [
     m.rest
   ]
@@ -250,10 +318,9 @@ local fn item(lines: List[String], i: Int, m: Marker) -> Parsed = {
     let line = line_at(lines, j)
     if is_empty_line(line) then {
       let resume = find_from(lines, j, (l) => not is_empty_line(l)) ?? list.len(lines)
-      if resume < list.len(lines) and indent_of(line_at(lines, resume)) >= m.body then {
-        for _ in j..<resume {
-          list.push(body, "")
-        }
+      let empty_start = j == i + 1 and is_empty_line(m.rest)
+      if resume < list.len(lines) and indent_of(line_at(lines, resume)) >= m.body and not empty_start then {
+        body = body + list.map(list.slice(lines, j, resume), (l) => string.drop(l, m.body))
         j = resume
       } else {
         going = false
@@ -261,24 +328,19 @@ local fn item(lines: List[String], i: Int, m: Marker) -> Parsed = {
     } else if indent_of(line) >= m.body then {
       list.push(body, string.drop(line, m.body))
       j = j + 1
-    } else if starts_block(line) or marker(line) != none or is_empty_line(line_at(lines, j - 1)) then {
-      going = false
-    } else {
-      list.push(body, string.trim_start(line))
+    } else if not starts_block(line) and (marker(line) == none or indent_of(line) > 3) and ends_open(body) then {
+      list.push(body, lazy(line))
       j = j + 1
+    } else {
+      going = false
     }
   }
   let box = checkbox(m.rest)
-  let content = if box == none then body
+  let found = read(if box == none then body
   else [
     string.drop(m.rest, 4)
-  ] + list.drop(body, 1)
-  let children = blocks(content)
-  Parsed {
-    item: Item { checked: box, blocks: children },
-    next: j,
-    loose: has_gap(content, children),
-  }
+  ] + list.drop(body, 1))
+  ReadItem { item: Item { checked: box, blocks: found.blocks }, next: j, spaced: found.spaced }
 }
 
 local fn checkbox(text: String) -> Bool? = match string.to_lower(string.take(text, 4)) {
@@ -287,26 +349,13 @@ local fn checkbox(text: String) -> Bool? = match string.to_lower(string.take(tex
   _ => none,
 }
 
-// A blank line between two blocks of an item, outside code, makes the list loose.
-local fn has_gap(content: List[String], children: List[Block]) -> Bool = list.count(
-  children,
-  (b) => match b {
-    Para(_) => true,
-    _ => false,
-  },
-) >= 2 and list.any(content, is_empty_line)
-
 // ── Tables ──
 /// The cells of a row: split at every `|` that is not escaped.
 fn cells(line: String) -> List[String] = {
-  let body = string.trim(line)
-  let open = string.strip_prefix(body, "|") ?? body
-  let inner = if string.ends_with(open, "|") and not string.ends_with(open, "\\|") then string.drop_end(
-    open,
-    1,
-  ) else open
-  let hidden = string.replace(inner, "\\|", "\u{0}")
-  string.split(hidden, "|") |> list.map((c) => string.trim(string.replace(c, "\u{0}", "|")))
+  let hidden = string.replace(string.trim(line), "\\|", "\u{0}")
+  let open = string.strip_prefix(hidden, "|") ?? hidden
+  let inner = string.strip_suffix(open, "|") ?? open
+  string.split(inner, "|") |> list.map((c) => string.trim(string.replace(c, "\u{0}", "|")))
 }
 
 local fn align(cell: String) -> Align? = {
@@ -322,44 +371,89 @@ local fn align(cell: String) -> Align? = {
 local fn table_aligns(lines: List[String], i: Int) -> List[Align]? = {
   let head = line_at(lines, i)
   let line = line_at(lines, i + 1)
-  let aligns = cells(line) |> list.filter_map(align)
-  let count = list.len(cells(head))
-  let fits = string.contains(head, "|") and string.contains(line, "-") and list.len(cells(line)) == count and list.len(aligns) == count
-  if fits and indent_of(head) <= 3 then some(aligns) else none
+  if not string.contains(line, "-") or not (string.contains(head, "|") or string.contains(line, "|")) or indent_of(head) > 3 then none
+  else {
+    let aligns = cells(line) |> list.filter_map(align)
+    let count = list.len(cells(head))
+    if list.len(cells(line)) == count and list.len(aligns) == count then some(aligns) else none
+  }
 }
 
 local fn table(lines: List[String], i: Int) -> Step? = {
   let aligns = table_aligns(lines, i)!
   let width = list.len(aligns)
   let row = (l: String) => {
-    let got = cells(l) |> list.take(width) |> list.map(inline.parse)
-    got + list.repeat([], width - list.len(got))
+    let got = cells(l) |> list.take(width)
+    got + list.repeat("", width - list.len(got))
   }
   let end = find_from(lines, i + 2, (l) => is_empty_line(l) or starts_block(l)) ?? list.len(lines)
-  some(Step {
-    block: Table {
+  step(
+    Table {
       aligns: aligns,
       head: row(line_at(lines, i)),
       rows: list.slice(lines, i + 2, end) |> list.map(row),
     },
-    next: end,
-  })
+    end,
+  )
 }
 
-// ── A line that opens or closes a folding section ──
-local fn tag_line(lines: List[String], i: Int) -> Step? = {
-  let line = string.to_lower(string.trim(line_at(lines, i)))
-  let fits = ["<details", "</details", "<summary", "</summary", "<!--"] |> list.any((t) => string.starts_with(line, t))
-  if not fits then none
+// ── HTML ──
+//
+// Some openings run to their own end; the tags that make blocks, and any tag
+// alone on its line, run to the next blank line. Markdown is read again after it.
+local fn html_block(lines: List[String], i: Int, alone: Bool) -> Step? = {
+  let line = string.to_lower(bare(line_at(lines, i)))
+  let until = (word: String) => {
+    let end = find_from(lines, i, (l) => string.contains(string.to_lower(l), word)) ?? (list.len(lines) - 1)
+    step(Html(list.slice(lines, i, end + 1) |> list.join("\n")), end + 1)
+  }
+  if not string.starts_with(line, "<") or indent_of(line_at(lines, i)) > 3 then none
+  else if string.starts_with(line, "<!--") then until("-->")
+  else if string.starts_with(line, "<?") then until("?>")
+  else if string.starts_with(line, "<![cdata[") then until("]]>")
   else {
-    let end = if string.starts_with(line, "<!--") then find_from(
-      lines,
-      i,
-      (l) => string.contains(l, "-->"),
-    ) ?? i
-    else i
-    let body = list.slice(lines, i, end + 1) |> list.join("\n")
-    some(Step { block: TagLine(inline.parse(string.trim(body))), next: end + 1 })
+    let name = string.take_while(
+      string.strip_prefix(line, "</") ?? string.drop(line, 1),
+      (c) => chars.is_ascii_alnum(c),
+    )
+    let after = string.drop(
+      line,
+      string.len(name) + (if string.starts_with(line, "</") then 2 else 1),
+    )
+    let ends = after == "" or string.starts_with(after, " ") or string.starts_with(after, ">") or string.starts_with(
+      after,
+      "/>",
+    )
+    if not ends or name == "" then none
+    else if name == "pre" and not string.starts_with(line, "</") then until("</pre>")
+    else if name == "script" or name == "style" then {
+      // Neither is shown nor run, as on GitHub.
+      let end = find_from(lines, i, (l) => string.contains(string.to_lower(l), "</${name}>")) ?? (list.len(lines) - 1)
+      step(Html(""), end + 1)
+    } else if list.contains(tag.BLOCKS, name) or (alone and is_lone_tag(line_at(lines, i))) then {
+      let end = find_from(lines, i, is_empty_line) ?? list.len(lines)
+      step(Html(list.slice(lines, i, end) |> list.join("\n")), end)
+    } else none
+  }
+}
+
+local fn is_lone_tag(line: String) -> Bool = {
+  let cs = string.to_list(string.trim(line))
+  match tag.read(cs, 0, list.len(cs)) {
+    some(t) => t.next == list.len(cs) and tag.clean(t) != none,
+    none => false,
+  }
+}
+
+// ── Footnotes ──
+local fn note(lines: List[String], i: Int) -> Step? = {
+  let text = bare(line_at(lines, i))
+  let (label, rest) = string.split_once(text, "]:")!
+  let name = string.strip_prefix(label, "[^")!
+  if name == "" or string.contains(name, " ") or indent_of(line_at(lines, i)) > 3 then none
+  else {
+    let found = item(lines, i, Marker { kind: "", start: 1, body: 4, rest: bare(rest) })
+    step(NoteDef(link.normal(name), found.item.blocks), found.next)
   }
 }
 
@@ -369,17 +463,21 @@ local fn tag_line(lines: List[String], i: Int) -> Step? = {
 local fn starts_block(line: String) -> Bool = {
   let one = [line]
   let begins_list = match marker(line) {
-    some(m) => string.trim(m.rest) != "" and m.start == 1 and indent_of(line) <= 3,
+    some(m) => not is_empty_line(m.rest) and m.start == 1 and indent_of(line) <= 3,
     none => false,
   }
-  begins_list or opener(line) != none or heading(one, 0) != none or is_rule(line) or is_quote(line) or tag_line(
+  begins_list or opener(line) != none or heading(one, 0) != none or is_rule(line) or is_quote(line) or html_block(
+    one,
+    0,
+    false,
+  ) != none or note(
     one,
     0,
   ) != none
 }
 
 local fn underline(line: String) -> Int? = {
-  let body = string.trim(line)
+  let body = string.trim_end(bare(line))
   if body == "" or indent_of(line) > 3 then none
   else if chars.all_are(body, "=") then some(1)
   else if chars.all_are(body, "-") then some(2)
@@ -388,20 +486,43 @@ local fn underline(line: String) -> Int? = {
 
 local fn paragraph(lines: List[String], i: Int) -> Step = {
   var j = i + 1
-  var level: Int? = none
-  var going = true
-  while j < list.len(lines) and going {
-    let line = line_at(lines, j)
-    level = underline(line)
-    if is_empty_line(line) or level != none or starts_block(line) or table_aligns(lines, j) != none then {
-      going = false
-    } else {
-      j = j + 1
+  while j < list.len(lines) and not ends_paragraph(lines, j) {
+    j = j + 1
+  }
+  let text = list.slice(lines, i, j) |> list.map(bare) |> list.join("\n") |> string.trim_end
+  let (defs, rest) = definitions(text)
+  match underline(line_at(lines, j)) {
+    some(level) => if rest == "" then Step {
+      blocks: defs + [Para(string.trim(line_at(lines, j)))],
+      next: j + 1,
+    } else Step { blocks: defs + [Heading(level, rest)], next: j + 1 },
+    none => Step { blocks: if rest == "" then defs
+    else defs + [Para(rest)], next: j },
+  }
+}
+
+local fn ends_paragraph(lines: List[String], j: Int) -> Bool = {
+  let line = line_at(lines, j)
+  is_empty_line(line) or underline(line) != none or starts_block(line) or table_aligns(lines, j) != none or string.trim(line) == "$$"
+}
+
+// The link definitions a paragraph begins with, and the text after them.
+local fn definitions(text: String) -> (List[Block], String) = {
+  var found: List[Block] = []
+  var cs = if string.starts_with(text, "[") then string.to_list(text)
+  else []
+  var at = 0
+  var going = not list.is_empty(cs)
+  while going {
+    match link.definition(cs, at) {
+      some(d) => {
+        list.push(found, LinkDef { label: d.label, dest: d.dest })
+        at = d.next
+      },
+      none => {
+        going = false
+      },
     }
   }
-  let text = list.slice(lines, i, j) |> list.map(string.trim_start) |> list.join("\n") |> string.trim_end
-  match level {
-    some(n) => Step { block: Heading(n, inline.parse(text)), next: j + 1 },
-    none => Step { block: Para(inline.parse(text)), next: j },
-  }
+  (found, if at == 0 then text else string.drop(text, at))
 }
