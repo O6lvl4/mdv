@@ -4,9 +4,10 @@
 
 import { init, to_html } from "./core.js";
 import { finish } from "./document.js";
+import { absolute, placesOf, readPath, roomyFolder, under } from "./paths.js";
 import {
-  encodePath, extension, FileSource, FilesSource, folderOf, FolderSource, forget, giveBackBefore, isMarkdown, lendTo, Missing, opened, readEntries, remember, resolve,
-  SampleSource, ServerSource,
+  encodePath, extension, FileSource, FilesSource, folderOf, FolderSource, forget, giveBackBefore, has, isMarkdown, lendTo, Missing, opened, readEntries, remember,
+  resolve, SampleSource, ServerSource, takeKey,
 } from "./sources.js";
 
 const main = document.getElementById("main");
@@ -23,8 +24,10 @@ const el = (tag, props = {}, ...children) => {
   return node;
 };
 
-// What the page shows. `source` is null on the start page.
-let view = { source: null, path: "", stamp: null };
+// What the page shows. `source` is null on the start page; `here` is what a
+// relative path starts from.
+const NOTHING = { source: null, path: "", here: "", stamp: null };
+let view = NOTHING;
 
 const address = (source, path, hash = "") => {
   const open = source.id ? `open=${encodeURIComponent(source.id)}&` : "";
@@ -159,7 +162,7 @@ const show = async (source, path, { go = "push", hash = "", y = 0 } = {}) => {
   if (mine !== turn) return;
   if (go === "push") history.pushState({ y: 0 }, "", address(source, path, hash));
   if (go === "replace") history.replaceState({ y }, "", address(source, path, hash));
-  view = { source, path, stamp: found?.stamp ?? null };
+  view = { source, path, here: found?.dirs && path !== "" ? `${path}/` : path, stamp: found?.stamp ?? null };
   // The page keeps its height while it changes, so that the place read does not move.
   main.style.minHeight = same ? `${main.offsetHeight}px` : "";
   Object.assign(main, { className: "" }).dataset.page = "document";
@@ -176,6 +179,7 @@ const show = async (source, path, { go = "push", hash = "", y = 0 } = {}) => {
 
 const failed = (error) => {
   if (error.name === "AbortError") return;
+  if (error instanceof Missing) return mdv.say(error.message, 6000);
   mdv.say(error.name === "NotAllowedError" ? "読む許可がありません" : `開けませんでした: ${error.message}`);
 };
 
@@ -200,15 +204,18 @@ const openFile = async (handle, go = "push") => {
 
 const openHandle = (handle) => (handle.kind === "directory" ? openFolder(handle) : openFile(handle));
 
-const openFiles = (files) => {
+const sourceOfFiles = (files) => {
   // A single folder at the top is the root, and its name the name of the source.
   const tops = new Set([...files.keys()].map((p) => p.split("/")[0]));
   const [top] = tops;
   const isFolder = tops.size === 1 && ![...files.keys()].includes(top);
-  const inside = isFolder ? new Map([...files].map(([p, f]) => [p.slice(top.length + 1), f])) : files;
-  const source = new FilesSource(inside, isFolder ? top : "", !isFolder && files.size === 1);
-  const documents = [...inside.keys()].filter(isMarkdown);
-  return show(source, !isFolder && documents.length > 0 ? documents[0] : !isFolder && files.size === 1 ? top : "");
+  return isFolder ? new FilesSource(new Map([...files].map(([p, f]) => [p.slice(top.length + 1), f])), top, false) : new FilesSource(files, "", files.size === 1);
+};
+
+const openFiles = (files) => {
+  const source = sourceOfFiles(files);
+  const names = [...source.files.keys()];
+  return show(source, source.name !== "" ? "" : names.find(isMarkdown) ?? (source.alone ? names[0] : ""));
 };
 
 // A browser without the pickers has the file input; it answers once, without later changes.
@@ -236,6 +243,155 @@ const attempt = (act) => async () => {
     failed(error);
   }
 };
+
+// ── Opening by a path ──
+
+/// Looks for a path that does not say where it starts: at the root, then
+/// beside the document that is shown.
+const findRelative = async (source, path) => {
+  for (const at of [resolve("", encodePath(path)), resolve(view.here, encodePath(path))]) if (at !== null && (await has(source, at))) return at;
+  return null;
+};
+
+// The folders this page can look in. Safari and Firefox give only the one that is shown.
+const folders = async () => [
+  ...(view.source instanceof FilesSource && view.source.name !== "" ? [view.source] : []),
+  ...(canPick ? (await opened()).filter((r) => r.kind === "directory").map((r) => new FolderSource(r.handle, r.id, r.base)) : []),
+];
+
+const isAllowed = async (source) => !source.handle || (await source.handle.queryPermission({ mode: "read" })) === "granted";
+
+/// Opens a path in a folder, and keeps where the folder is once it is there.
+const openIn = async (source, base, path, hash) => {
+  if (!(await isAllowed(source))) {
+    const isNow = navigator.userActivation?.isActive && (await leave(source.handle).catch(() => false));
+    if (!isNow) return askAgain(source, () => openIn(source, base, path, hash));
+  }
+  if (!(await has(source, path))) throw new Missing(`「${source.name}」の中に、このパスはありません`);
+  if (source.handle) source.id = await remember(source.handle, base);
+  source.base = base;
+  return show(source, path, { hash });
+};
+
+/// Opens a path the reader gave. Throws Missing when there is nothing at it.
+const openPath = async ({ path, hash }) => {
+  const place = absolute(path);
+  if (place === null && view.source && !view.source.alone && !(view.source instanceof SampleSource)) {
+    const at = await findRelative(view.source, path);
+    if (at !== null) return show(view.source, at, { hash });
+  }
+  if (mdv.served) {
+    const { source, at } = await ServerSource.find(path);
+    return show(source, at, { hash });
+  }
+  const all = await folders();
+  if (place === null) {
+    for (const source of all) if ((await isAllowed(source)) && (await findRelative(source, path)) !== null) return show(source, await findRelative(source, path), { hash });
+    return askFolder(path, path, hash, []);
+  }
+  const [known] = all.map((source) => ({ source, rest: source.base ? under(source.base, place) : null })).filter((k) => k.rest !== null).sort((a, b) => a.rest.length - b.rest.length);
+  if (known) {
+    try {
+      return await openIn(known.source, known.source.base, known.rest, hash);
+    } catch (error) {
+      if (!(error instanceof Missing)) throw error;
+      return askFolder(path, place, hash, [], error.message);
+    }
+  }
+  return askFolder(path, place, hash, all.filter((source) => !source.base).flatMap((source) => placesOf(place, source.name).map((p) => ({ source, ...p }))));
+};
+
+/// A browser reads only in folders the reader has chosen, and does not tell
+/// where those are: asks for the folder once, and which one it is.
+const askFolder = (path, place, hash, guesses, message = "") => {
+  turn += 1;
+  view = NOTHING;
+  toc.hidden = true;
+  showCrumbs(null, "");
+  Object.assign(main, { className: "start" }).dataset.page = "ask";
+  const told = el("p", { className: "told", role: "alert", textContent: message });
+  const tell = (act) => attempt(async () => {
+    try {
+      await act();
+    } catch (error) {
+      if (!(error instanceof Missing)) throw error;
+      told.textContent = error.message;
+    }
+  });
+  const chooseFor = async () => {
+    const source = canPick ? new FolderSource(await showDirectoryPicker({ id: "mdv" }), null) : sourceOfFiles(await askInput(true));
+    const isRelative = absolute(path) === null;
+    for (const { base, rest } of [...placesOf(place, source.name), ...(isRelative ? [{ rest: place }] : [])]) {
+      if (await has(source, rest)) return openIn(source, isRelative ? undefined : base, rest, hash);
+    }
+    throw new Missing(`「${source.name}」の中に、このパスはありません`);
+  };
+  const example = roomyFolder(place);
+  main.replaceChildren(
+    ...(guesses.length === 0 ? [] : [
+      el("h2", { textContent: "前に開いたフォルダは、ここですか？" }),
+      el("ul", { className: "recent" }, ...guesses.map(({ source, base, rest }) => el("li", {},
+        el("button", { type: "button", className: "open", onclick: tell(() => openIn(source, base, rest, hash)) }, el("b", { textContent: `${source.name}/` }), el("small", { textContent: `${base} として開く` }))))),
+    ]),
+    el("div", { className: "hero" },
+      el("h1", { textContent: path.split("/").at(-1) || path }),
+      el("p", {}, el("code", { textContent: path })),
+      el("p", { textContent: "ブラウザは、選んでもらったフォルダの中だけを読めます。" }),
+      el("div", { className: "ways" },
+        el("button", { type: "button", className: "main", textContent: "フォルダを選ぶ", onclick: tell(chooseFor) }),
+        el("button", { type: "button", className: "main", textContent: "このファイルだけを選ぶ", onclick: attempt(chooseFile) })),
+      told,
+      ...(example.includes("/") ? [el("p", { className: "quiet" }, "上のほうのフォルダ（", el("code", { textContent: example }), " など）を一度選ぶと、その中のパスは次から貼るだけで開きます。")] : []),
+      ...(canPick && /Mac/.test(navigator.platform) ? [el("p", { className: "quiet", textContent: "選ぶ画面では、⌘⇧G を押すとパスを貼って移動できます。" })] : [])));
+  scrollTo(0, 0);
+};
+
+/// A field for a path. A path pasted into it opens without Enter.
+const pathField = (done = () => {}) => {
+  const input = el("input", { type: "text", placeholder: "パスを貼り付け（例: ~/docs/README.md）", ariaLabel: "開くパス", spellcheck: false, autocomplete: "off", autocapitalize: "off" });
+  const told = el("p", { className: "told", role: "alert" });
+  const form = el("form", { className: "path" }, input, told);
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const wanted = readPath(input.value);
+    if (wanted === null) return;
+    attempt(async () => {
+      told.textContent = "";
+      try {
+        await openPath(wanted);
+        done();
+      } catch (error) {
+        if (!(error instanceof Missing)) throw error;
+        told.textContent = error.message;
+      }
+    })();
+  };
+  input.onpaste = (e) => {
+    const text = e.clipboardData.getData("text/plain");
+    const isAll = input.selectionStart === 0 && input.selectionEnd === input.value.length;
+    if (!isAll || !readPath(text)?.sure) return;
+    e.preventDefault();
+    input.value = text.trim();
+    form.requestSubmit();
+  };
+  return form;
+};
+
+const goto = document.getElementById("goto");
+const askPath = () => {
+  if (goto.open) return;
+  goto.replaceChildren(pathField(() => goto.close()));
+  goto.showModal();
+};
+document.getElementById("open").addEventListener("click", askPath);
+goto.addEventListener("click", (e) => { if (e.target === goto) goto.close(); });
+addEventListener("keydown", (e) => {
+  const isCommandK = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === "k";
+  const isSlash = e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && !e.target.closest("input:not([type=radio], [type=checkbox], [type=range]), textarea");
+  if (!isCommandK && !isSlash) return;
+  e.preventDefault();
+  askPath();
+});
 
 const wholeFolder = (source) => {
   const open = async () => {
@@ -279,7 +435,7 @@ const start = async () => {
   const mine = turn;
   const before = canPick ? await opened() : [];
   if (mine !== turn) return;
-  view = { source: null, path: "", stamp: null };
+  view = NOTHING;
   toc.hidden = true;
   toc.replaceChildren();
   document.title = "mdv";
@@ -292,6 +448,7 @@ const start = async () => {
       el("div", { className: "ways" },
         el("button", { type: "button", className: "main", textContent: "ファイルを開く", onclick: attempt(chooseFile) }),
         ...(byHand ? [] : [el("button", { type: "button", className: "main", textContent: "フォルダを開く", onclick: attempt(chooseFolder) })])),
+      ...(byHand ? [] : [pathField()]),
       el("p", { className: "quiet", textContent: "文章を貼り付けても読めます。ファイルの中身は、この端末の外に送りません。" })),
     ...(before.length === 0 ? [] : [el("h2", { textContent: "前に開いたもの" }), el("ul", { className: "recent" }, ...before.map(recent))]),
     ...(installing === null ? [] : [el("p", { className: "bar" }, "アプリとして入れると、.md のファイルをダブルクリックで開けます。", el("button", { type: "button", textContent: "アプリとして入れる", onclick: () => installing.prompt() }))]),
@@ -308,12 +465,14 @@ const sourceOf = async (id) => {
   return record.kind === "directory" ? new FolderSource(record.handle, id) : new FileSource(record.handle, id);
 };
 
-const askAgain = (source, path, options) => {
-  view = { source: null, path: "", stamp: null };
+const askAgain = (source, open) => {
+  turn += 1;
+  view = NOTHING;
+  toc.hidden = true;
   showCrumbs(null, "");
   Object.assign(main, { className: "start" }).dataset.page = "ask";
   const again = attempt(async () => {
-    if (await leave(source.handle)) await show(source, path, options);
+    if (await leave(source.handle)) await open();
   });
   main.replaceChildren(el("div", { className: "hero" }, el("h1", { textContent: source.handle.name }), el("p", { textContent: "もう一度開くには、読む許可が要ります" }),
     el("div", { className: "ways" }, el("button", { type: "button", className: "main", textContent: "開く", onclick: again }))));
@@ -333,9 +492,9 @@ const route = async (y = 0) => {
     if (y > 0 || !toHash(location.hash)) scrollTo({ top: y, behavior: "instant" });
     return;
   }
-  const source = mdv.served ? new ServerSource() : await sourceOf(id);
+  const source = mdv.served ? new ServerSource(id) : await sourceOf(id);
   if (source === null) return start();
-  if (source.handle && (await source.handle.queryPermission({ mode: "read" })) !== "granted") return askAgain(source, path, options);
+  if (source.handle && (await source.handle.queryPermission({ mode: "read" })) !== "granted") return askAgain(source, () => show(source, path, options));
   return show(source, path, options);
 };
 
@@ -382,18 +541,21 @@ if (!mdv.served) {
       return openFiles(await readEntries(entries.filter(Boolean)));
     })();
   });
-  addEventListener("paste", (e) => {
-    if (e.target.closest("input, textarea")) return;
-    const files = [...e.clipboardData.files];
-    const text = e.clipboardData.getData("text/plain");
-    if (files.length > 0) attempt(() => openFiles(new Map(files.map((f) => [f.name, f]))))();
-    else if (text.trim() !== "") attempt(() => openFiles(new Map([["貼り付けた文章.md", new File([text], "貼り付けた文章.md")]])))();
-  });
   // A file opened from Finder or Explorer, when mdv is installed.
   window.launchQueue?.setConsumer(({ files }) => {
     if (files?.length > 0) attempt(() => openFile(files[0], "replace"))();
   });
 }
+
+addEventListener("paste", (e) => {
+  if (e.target.closest("input, textarea")) return;
+  const files = [...e.clipboardData.files];
+  const text = e.clipboardData.getData("text/plain");
+  const path = readPath(text);
+  if (files.length > 0 && !mdv.served) attempt(() => openFiles(new Map(files.map((f) => [f.name, f]))))();
+  else if (path?.sure) attempt(() => openPath(path))();
+  else if (text.trim() !== "" && !mdv.served) attempt(() => openFiles(new Map([["貼り付けた文章.md", new File([text], "貼り付けた文章.md")]])))();
+});
 
 // ── Following the file ──
 
@@ -413,6 +575,7 @@ const watch = async () => {
   setTimeout(watch, document.hidden ? 5000 : 700);
 };
 
+if (mdv.served) takeKey();
 attempt(() => route(history.state?.y ?? 0))();
 watch();
 if (!mdv.served) navigator.serviceWorker?.register("sw.js");

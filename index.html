@@ -26,6 +26,10 @@
 <header>
 <nav class="crumbs" id="crumbs" aria-label="場所"></nav>
 <span id="state" role="status"></span>
+<button class="gear" id="open" type="button" aria-label="パスを開く" title="パスを開く（/ か ⌘K）">
+<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.4H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 13.2h6M12.6 10.8l2.4 2.4-2.4 2.4"/>
+</svg></button>
 <button class="gear" id="daynight" type="button" aria-label="ライトとダークを切り替える" title="ライトとダークを切り替える">
 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></g>
@@ -42,6 +46,7 @@
 <nav class="toc" id="toc" aria-label="目次" hidden></nav>
 <main id="main"></main>
 </div>
+<dialog class="goto" id="goto" aria-label="パスを開く"></dialog>
 <div class="drop" id="drop" hidden>ここで離すと開きます</div>
 </body>
 </html>
